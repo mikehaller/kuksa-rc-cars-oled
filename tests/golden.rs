@@ -4,7 +4,7 @@
 //!
 //! Regenerate the references with `python3 tools/extract_font.py`.
 
-use kuksa_oled_display::render::{render, Frame, Line, StatusIcon};
+use kuksa_oled_display::render::{render, Display, Frame, Line, StatusIcon};
 
 fn load_ppm(path: &str) -> Vec<u8> {
     let raw = std::fs::read(path).unwrap_or_else(|e| panic!("{}: {}", path, e));
@@ -25,7 +25,7 @@ fn load_ppm(path: &str) -> Vec<u8> {
 
 fn check(name: &str, frame: Frame) {
     let expected = load_ppm(&format!("tests/golden/{}.ppm", name));
-    let frame = render(&frame);
+    let frame = render(&frame, &Display::default());
     let actual = frame.to_ppm();
     // Skip the PPM header comparison; only pixels matter.
     let header_end = {
@@ -56,7 +56,7 @@ fn check(name: &str, frame: Frame) {
 
 fn connected_frame(rate: &str) -> Frame {
     Frame::new(
-        [
+        vec![
             Line::Pair("databroker".into(), "0.7.2".into()),
             Line::Pair("signal-provider".into(), "0.1.0".into()),
             Line::Full("273 VSS Signals 6 Actors".into()),
@@ -81,7 +81,7 @@ fn golden_system() {
     check(
         "system",
         Frame::new(
-            [
+            vec![
                 Line::Cells(vec![(4, "IP: 192.0.2.15".into())]),
                 Line::Pair("MODE: MAXN".into(), "12.9V".into()),
                 Line::Cells(vec![
@@ -109,7 +109,7 @@ fn golden_disconnected() {
     check(
         "disconnected",
         Frame::new(
-            [
+            vec![
                 Line::Pair("databroker".into(), String::new()),
                 Line::Pair("signal-provider".into(), String::new()),
                 Line::Full("Metadata: n/a".into()),

@@ -61,6 +61,8 @@ Options:
   --token <file>         JWT file sent as the auth-token header
   --bus <n>              I²C bus (default: 1)
   --oled-addr <0xaddr>   SSD1306 I²C address (default: 0x3C)
+  --oled-width <n>       panel width in pixels (default: 128)
+  --oled-height <n>      panel height in pixels, multiple of 8 (default: 32)
   --page <name>          page to render: 'kuksa' or 'system'
                          (serve: pin one page; once: required)
   --text <lines>         (once) render these text lines, '\n' separates

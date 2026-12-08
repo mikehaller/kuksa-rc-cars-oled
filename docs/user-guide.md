@@ -2,8 +2,9 @@
 
 ## Hardware
 
-The client drives a 128×32 SSD1306 OLED panel over I²C (e.g. the common
-0.91" modules at address `0x3C`). Requirements:
+The client drives an SSD1306 OLED panel over I²C (e.g. the common
+128×32 0.91" modules at address `0x3C`).  The panel geometry is
+configurable (`--oled-width`/`--oled-height`, default 128×32). Requirements:
 
 - Linux with `i2c-dev` enabled (`/dev/i2c-<n>` exists).
 - The user running the client needs read/write access to the I²C device
@@ -64,6 +65,8 @@ blinking `*` appears on the system page.
 | `--token <file>` | — | JWT file sent as the `auth-token` header. |
 | `--bus <n>` | `1` | I²C bus number (`/dev/i2c-<n>`). |
 | `--oled-addr <0xaddr>` | `0x3C` | SSD1306 I²C address. |
+| `--oled-width <n>` | `128` | Panel width in pixels. |
+| `--oled-height <n>` | `32` | Panel height in pixels (multiple of 8). |
 | `--page <name>` | — | Page to render: `kuksa` or `system`. |
 | `--text <lines>` | — | `once` only: render these text lines (`\n` separates). |
 | `--outfile <file>` | — | `dump` only: output image file (PPM). |

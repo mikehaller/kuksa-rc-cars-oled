@@ -1,36 +1,64 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Frame renderer: draws four text lines into a 128x32, 1-bpp framebuffer.
+//! Frame renderer: draws text lines into a 1-bpp framebuffer of
+//! configurable panel geometry (default 128x32).
 //!
-//! Layout: four rows at `y = -2, 6, 14, 22` (8-px pitch), text origin at
-//! `x = 4`, DejaVu Sans size 9 (7-px ink → 1 px gap between rows).
-//!
-//! Each line is either a full string or a *pair*: label on the left
+//! Layout: rows at an 8-px pitch (DejaVu Sans size 9 → 7-px ink → 1-px
+//! gap), first row origin `y = -2`, text origin at `x = TEXT_X`.  Each
+//! line is either a full string or a *pair*: label on the left
 //! (truncated with ".." if too long), value right-aligned so it is never
-//! cut.  An optional status icon (check mark / warning triangle) blinks in
-//! the top-right corner.
+//! cut.  An optional status icon (check mark / warning triangle) blinks
+//! in the top-right corner.
 
 use crate::font::{glyph, text_width};
 
-pub const WIDTH: usize = 128;
-pub const HEIGHT: usize = 32;
-
-/// Number of text rows on the panel.
-pub const ROWS: usize = 4;
-
-/// Row origins (mirrors `ROW_Y` in tools/extract_font.py).
-const ROW_Y: [i32; ROWS] = [-2, 6, 14, 22];
-
+/// Vertical text pitch in pixels (ink height + gap).
+pub const ROW_PITCH: i32 = 8;
+/// Y origin of the first text row.
+pub const FIRST_ROW_Y: i32 = -2;
 /// Left text margin.
 pub const TEXT_X: i32 = 4;
-/// Right text margin for pairs without an icon on the line.
-pub const RIGHT_X: i32 = WIDTH as i32 - 2;
-/// Right text edge of the top line (the icon owns the corner above it).
-const TOP_RIGHT_X: i32 = 117;
+/// Right text margin (pairs on lines without an icon).
+pub const RIGHT_MARGIN: i32 = 2;
+/// Right margin of the top line (the icon owns the corner above it).
+pub const TOP_RIGHT_MARGIN: i32 = 11;
 /// Minimum gap between a truncated label and its right-aligned value.
-const PAIR_GAP: i32 = 4;
-/// Icon origin (top-right corner; 7 px wide/tall, fully on-panel).
-pub const ICON_X: i32 = 119;
-pub const ICON_Y: i32 = 0;
+pub const PAIR_GAP: i32 = 4;
+/// Icon size (check/warning icons are 7 px wide/tall).
+pub const ICON_SIZE: i32 = 7;
+
+/// Panel geometry in pixels.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Display {
+    pub width: usize,
+    pub height: usize,
+}
+
+impl Default for Display {
+    /// The common 128x32 SSD1306 panel.
+    fn default() -> Self {
+        Self {
+            width: 128,
+            height: 32,
+        }
+    }
+}
+
+impl Display {
+    /// Number of text rows that fit on the panel.
+    pub fn rows(&self) -> usize {
+        self.height / ROW_PITCH as usize
+    }
+
+    /// X origin of the status icon (top-right corner, fully on-panel).
+    pub fn icon_x(&self) -> i32 {
+        self.width as i32 - ICON_SIZE - 2
+    }
+
+    /// Y origin of the status icon.
+    pub fn icon_y(&self) -> i32 {
+        0
+    }
+}
 
 /// A rendered line: plain text, label (left) + value (right-aligned),
 /// or free cells at absolute column positions.
@@ -50,15 +78,16 @@ pub enum StatusIcon {
     Warning,
 }
 
-/// One complete frame: four lines + optional icon.
+/// One complete frame: text lines + optional icon.  Lines beyond the
+/// panel's row count are ignored at render time.
 #[derive(Clone, Debug)]
 pub struct Frame {
-    pub lines: [Line; ROWS],
+    pub lines: Vec<Line>,
     pub icon: Option<StatusIcon>,
 }
 
 impl Frame {
-    pub fn new(lines: [Line; ROWS], icon: Option<StatusIcon>) -> Self {
+    pub fn new(lines: Vec<Line>, icon: Option<StatusIcon>) -> Self {
         Self { lines, icon }
     }
 }
@@ -83,28 +112,31 @@ const WARNING_ROWS: [u16; 7] = [
     0x7F,                           // XXXXXXX
 ];
 
-/// 128x32 framebuffer, page-major: byte `page*128 + x`, bit `y%8` (LSB = the
-/// lower row of the page — the SSD1306 GDRAM layout).
+/// 1-bpp framebuffer in SSD1306 page-major layout: byte
+/// `(y / 8) * width + x`, bit `y % 8` (LSB = the lower row of the page).
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Framebuffer(pub [u8; 512]);
-
-impl Default for Framebuffer {
-    fn default() -> Self {
-        Self([0u8; 512])
-    }
+pub struct Framebuffer {
+    pub bytes: Vec<u8>,
+    pub width: usize,
+    pub height: usize,
 }
 
 impl Framebuffer {
-    pub fn new() -> Self {
-        Self::default()
+    /// Empty framebuffer for the given panel geometry.
+    pub fn new(display: &Display) -> Self {
+        Self {
+            bytes: vec![0u8; display.width * display.height / 8],
+            width: display.width,
+            height: display.height,
+        }
     }
 
     pub fn set_pixel(&mut self, x: i32, y: i32) {
-        if x < 0 || y < 0 || x >= WIDTH as i32 || y >= HEIGHT as i32 {
+        if x < 0 || y < 0 || x >= self.width as i32 || y >= self.height as i32 {
             return;
         }
-        let idx = (y / 8) as usize * WIDTH + x as usize;
-        self.0[idx] |= 1 << (y % 8);
+        let idx = (y / 8) as usize * self.width + x as usize;
+        self.bytes[idx] |= 1 << (y % 8);
     }
 
     /// PGM (P5) dump for debugging / golden tests.
@@ -112,11 +144,11 @@ impl Framebuffer {
     /// The buffer is SSD1306 page-major (page byte = 8 vertical pixels);
     /// the PPM output is row-major.
     pub fn to_ppm(&self) -> Vec<u8> {
-        let mut out = format!("P5\n{} {}\n255\n", WIDTH, HEIGHT).into_bytes();
-        for y in 0..HEIGHT {
-            for x in 0..WIDTH {
-                let idx = (y / 8) * WIDTH + x;
-                out.push(if self.0[idx] >> (y % 8) & 1 == 1 {
+        let mut out = format!("P5\n{} {}\n255\n", self.width, self.height).into_bytes();
+        for y in 0..self.height {
+            for x in 0..self.width {
+                let idx = (y / 8) * self.width + x;
+                out.push(if self.bytes[idx] >> (y % 8) & 1 == 1 {
                     255
                 } else {
                     0
@@ -184,7 +216,7 @@ pub fn draw_text(fb: &mut Framebuffer, x: i32, y: i32, text: &str) {
 /// Draw one pixel icon from its row bitmaps.
 fn draw_icon(fb: &mut Framebuffer, rows: &[u16], x: i32, y: i32) {
     for (r, &bits) in rows.iter().enumerate() {
-        for c in 0..7 {
+        for c in 0..ICON_SIZE {
             if bits >> c & 1 == 1 {
                 fb.set_pixel(x + c, y + r as i32);
             }
@@ -207,17 +239,22 @@ fn draw_pair(fb: &mut Framebuffer, y: i32, label: &str, value: &str, right_x: i3
     draw_text(fb, vx, y, value);
 }
 
-/// Render one complete frame: four lines + optional status icon.
-pub fn render(frame: &Frame) -> Framebuffer {
-    let mut fb = Framebuffer::new();
-    for (i, line) in frame.lines.iter().enumerate() {
-        let y = ROW_Y[i];
+/// Render one complete frame onto a framebuffer of the given geometry.
+pub fn render(frame: &Frame, display: &Display) -> Framebuffer {
+    let mut fb = Framebuffer::new(display);
+    let right_x = display.width as i32 - RIGHT_MARGIN;
+    for (i, line) in frame.lines.iter().enumerate().take(display.rows()) {
+        let y = FIRST_ROW_Y + i as i32 * ROW_PITCH;
         match line {
             Line::Full(text) => draw_text(&mut fb, TEXT_X, y, text),
             // The top line shares its row with the icon corner.
             Line::Pair(label, value) => {
-                let right_x = if i == 0 { TOP_RIGHT_X } else { RIGHT_X };
-                draw_pair(&mut fb, y, label, value, right_x);
+                let rx = if i == 0 {
+                    display.width as i32 - TOP_RIGHT_MARGIN
+                } else {
+                    right_x
+                };
+                draw_pair(&mut fb, y, label, value, rx);
             }
             Line::Cells(cells) => {
                 for (x, text) in cells {
@@ -231,7 +268,7 @@ pub fn render(frame: &Frame) -> Framebuffer {
             StatusIcon::Check => &CHECK_ROWS[..],
             StatusIcon::Warning => &WARNING_ROWS[..],
         };
-        draw_icon(&mut fb, rows, ICON_X, ICON_Y);
+        draw_icon(&mut fb, rows, display.icon_x(), display.icon_y());
     }
     fb
 }
@@ -242,9 +279,9 @@ mod tests {
 
     fn sample() -> Frame {
         Frame::new(
-            [
+            vec![
                 Line::Pair("databroker".into(), "0.7.2".into()),
-                Line::Pair("signal-provider".into(), "0.1.0".into()),
+                Line::Pair("provider".into(), "0.1.0".into()),
                 Line::Full("273 VSS Signals 6 Actors".into()),
                 Line::Pair("VSS Updates".into(), "302/s".into()),
             ],
@@ -254,16 +291,50 @@ mod tests {
 
     #[test]
     fn frame_dimensions() {
-        let fb = render(&sample());
-        assert_eq!(fb.0.len(), 512);
-        assert!(fb.0.iter().any(|&b| b != 0));
+        let fb = render(&sample(), &Display::default());
+        assert_eq!(fb.bytes.len(), 128 * 32 / 8);
+        assert!(fb.bytes.iter().any(|&b| b != 0));
+    }
+
+    #[test]
+    fn display_rows_and_margins() {
+        let d = Display::default();
+        assert_eq!(d.rows(), 4);
+        assert_eq!(
+            Display {
+                width: 128,
+                height: 64
+            }
+            .rows(),
+            8
+        );
+        assert_eq!(d.icon_x(), 119);
+    }
+
+    #[test]
+    fn larger_panel_renders() {
+        let d = Display {
+            width: 128,
+            height: 64,
+        };
+        let fb = render(&sample(), &d);
+        assert_eq!(fb.bytes.len(), 128 * 64 / 8);
+        assert!(fb.bytes.iter().any(|&b| b != 0));
+    }
+
+    #[test]
+    fn extra_lines_beyond_panel_are_ignored() {
+        let mut frame = sample();
+        frame.lines.push(Line::Full("overflow".into()));
+        let fb = render(&frame, &Display::default());
+        assert_eq!(fb.bytes.len(), 512);
     }
 
     #[test]
     fn pair_value_never_truncated_and_labels_fit() {
         // A very long label must be truncated so the value stays intact.
-        let long = "a-very-long-signal-provider-name-that-does-not-fit";
-        let label_max = TOP_RIGHT_X - PAIR_GAP - text_width("0.7.2") - TEXT_X;
+        let long = "a-very-long-signal-name-that-does-not-fit";
+        let label_max = 117 - PAIR_GAP - text_width("0.7.2") - TEXT_X;
         let truncated = truncate(long, label_max);
         assert!(text_width(&truncated) <= label_max);
         assert!(truncated.ends_with(".."));
@@ -272,18 +343,22 @@ mod tests {
     #[test]
     fn icons_drawn() {
         for icon in [StatusIcon::Check, StatusIcon::Warning] {
-            let fb = render(&Frame::new(
-                std::array::from_fn(|_| Line::Full(String::new())),
-                Some(icon),
-            ));
-            assert!(fb.0.iter().any(|&b| b != 0), "icon {:?} drew nothing", icon);
+            let fb = render(
+                &Frame::new(vec![Line::Full(String::new()); 4], Some(icon)),
+                &Display::default(),
+            );
+            assert!(
+                fb.bytes.iter().any(|&b| b != 0),
+                "icon {:?} drew nothing",
+                icon
+            );
         }
     }
 
     #[test]
     fn longest_line_fits_panel() {
-        // Every display line must stay within 128 px.  Measured as the
-        // rendered ink extent at font size 9 (7-px ink): the widest
+        // Every display line must stay within the panel width.  Measured
+        // as the rendered ink extent at font size 9 (7-px ink): the widest
         // expected line ("297 VSS Signals 6 Actors") is ~122 px of ink
         // plus the 4-px margin.  The sum of advances would include the
         // trailing side bearing and overstates the width.
@@ -303,7 +378,7 @@ mod tests {
             }
             pen += step;
         }
-        assert!(TEXT_X as f64 + ink <= WIDTH as f64);
+        assert!(TEXT_X as f64 + ink <= Display::default().width as f64);
     }
 }
 

@@ -30,7 +30,7 @@ use kuksa_oled_display::broker::{self, BrokerState};
 use kuksa_oled_display::i2c::I2cBus;
 use kuksa_oled_display::oled_ssd1306::{Ssd1306, DEFAULT_OLED_ADDR};
 use kuksa_oled_display::pages::{self, Page};
-use kuksa_oled_display::render::{render, Framebuffer, HEIGHT, WIDTH};
+use kuksa_oled_display::render::{render, Display, Framebuffer};
 
 static STOP: AtomicBool = AtomicBool::new(false);
 
@@ -88,6 +88,9 @@ struct Cli {
     token: Option<String>,
     bus: u32,
     oled_addr: u16,
+    /// Panel geometry in pixels.
+    oled_width: usize,
+    oled_height: usize,
     /// `serve` only: refresh interval in seconds.
     interval: f64,
     /// `serve` only: page rotation period in seconds (0 disables).
@@ -142,6 +145,8 @@ fn parse(argv: &[String]) -> Result<ParseResult, String> {
                     | "--token"
                     | "--bus"
                     | "--oled-addr"
+                    | "--oled-width"
+                    | "--oled-height"
                     | "--interval"
                     | "--page-secs"
                     | "--page"
@@ -175,6 +180,8 @@ fn parse(argv: &[String]) -> Result<ParseResult, String> {
         token: None,
         bus: 1,
         oled_addr: DEFAULT_OLED_ADDR,
+        oled_width: Display::default().width,
+        oled_height: Display::default().height,
         interval: 1.0,
         page_secs: 5.0,
         page: None,
@@ -207,6 +214,18 @@ fn parse(argv: &[String]) -> Result<ParseResult, String> {
                 cli.oled_addr = next("--oled-addr", &mut fail)
                     .and_then(|v| u16::from_str_radix(v.trim_start_matches("0x"), 16).ok())
                     .unwrap_or(cli.oled_addr)
+            }
+            "--oled-width" => {
+                cli.oled_width = next("--oled-width", &mut fail)
+                    .and_then(|v| v.parse().ok())
+                    .filter(|v| *v > 0)
+                    .unwrap_or(cli.oled_width)
+            }
+            "--oled-height" => {
+                cli.oled_height = next("--oled-height", &mut fail)
+                    .and_then(|v| v.parse().ok())
+                    .filter(|v| *v > 0 && v % 8 == 0)
+                    .unwrap_or(cli.oled_height)
             }
             "--interval" => {
                 if cli.command != Command::Serve {
@@ -289,6 +308,9 @@ fn print_help() {
          \x20 --token FILE         JWT file sent as the auth-token header\n\
          \x20 --bus N              I2C bus for the OLED (default 1)\n\
          \x20 --oled-addr 0xADDR   SSD1306 address (default 0x3c)\n\
+         \x20 --oled-width N       panel width in pixels (default 128)\n\
+         \x20 --oled-height N      panel height in pixels, multiple of 8\n\
+         \x20                        (default 32)\n\
          \x20 --page NAME          page to render: 'kuksa' or 'system'\n\
          \x20                        (serve: pin one page; once: required)\n\
          \x20 --text LINES         (once) render these text lines, '\\n' separates\n\
@@ -322,6 +344,14 @@ fn main() {
     }
 }
 
+/// Panel geometry from the command line.
+fn display(cli: &Cli) -> Display {
+    Display {
+        width: cli.oled_width,
+        height: cli.oled_height,
+    }
+}
+
 /// Open the I2C bus and initialize the SSD1306 panel.
 fn open_panel(cli: &Cli) -> Ssd1306<I2cBus> {
     let bus = I2cBus::open(cli.bus).unwrap_or_else(|e| {
@@ -330,7 +360,8 @@ fn open_panel(cli: &Cli) -> Ssd1306<I2cBus> {
             cli.bus, e
         )
     });
-    Ssd1306::new(bus, cli.oled_addr, WIDTH, HEIGHT)
+    let d = display(cli);
+    Ssd1306::new(bus, cli.oled_addr, d.width, d.height)
         .unwrap_or_else(|e| panic!("SSD1306 init failed: {}", e))
 }
 
@@ -364,10 +395,10 @@ fn cmd_serve(cli: &Cli) {
     render_loop(
         &state,
         &panel,
+        &display(cli),
         interval,
         cli.page_secs,
         cli.page,
-        false,
         &STOP,
     );
 }
@@ -385,11 +416,14 @@ fn cmd_check(cli: &Cli) -> i32 {
     );
     println!("  i2c bus:     {}", cli.bus);
     println!("  oled addr:   0x{:02x}", cli.oled_addr);
+    println!("  panel:       {}x{}", cli.oled_width, cli.oled_height);
     println!("  interval:    {:.1}s", cli.interval);
     println!("  page secs:   {:.1}", cli.page_secs);
 
     print!("hardware:    ");
-    match I2cBus::open(cli.bus).and_then(|bus| Ssd1306::new(bus, cli.oled_addr, WIDTH, HEIGHT)) {
+    let d = display(cli);
+    match I2cBus::open(cli.bus).and_then(|bus| Ssd1306::new(bus, cli.oled_addr, d.width, d.height))
+    {
         Ok(_) => println!(
             "OK (SSD1306 at 0x{:02x} on /dev/i2c-{})",
             cli.oled_addr, cli.bus
@@ -429,7 +463,10 @@ fn cmd_dump(cli: &Cli) {
     let state = spawn_broker(cli);
     let (snapshot, rate) = broker_snapshot(&state);
     let page = cli.page.unwrap_or(Page::Kuksa);
-    let frame = render(&pages::frame(page, &snapshot, rate, true, true));
+    let frame = render(
+        &pages::frame(page, &snapshot, rate, true, true),
+        &display(cli),
+    );
     std::fs::write(&path, frame.to_ppm())
         .unwrap_or_else(|e| panic!("cannot write {}: {}", path, e));
     eprintln!("wrote {} (page {:?})", path, page);
@@ -462,9 +499,9 @@ fn cmd_once(cli: &Cli) {
             pages::frame(page, &snapshot, rate, true, true)
         }
     };
-    let framebuffer = render(&frame);
+    let framebuffer = render(&frame, &display(cli));
     let panel = open_panel(cli);
-    if let Err(e) = Ssd1306::write_frame(&panel, &framebuffer.0) {
+    if let Err(e) = Ssd1306::write_frame(&panel, &framebuffer.bytes) {
         eprintln!("OLED write failed: {}", e);
     }
 }
@@ -485,22 +522,22 @@ pub trait Panel {
 
 impl Panel for Ssd1306<I2cBus> {
     fn write_frame(&self, frame: &Framebuffer) -> io::Result<()> {
-        Ssd1306::write_frame(self, &frame.0)
+        Ssd1306::write_frame(self, &frame.bytes)
     }
     fn clear(&self) -> io::Result<()> {
         Ssd1306::clear(self)
     }
 }
 
-/// Render loop: rotates pages, writes frames until `stop` is set or
-/// `once` is true, and clears the panel on the way out.
+/// Render loop: rotates pages, writes frames until `stop` is set, and
+/// clears the panel on the way out.
 fn render_loop<P: Panel>(
     state: &BrokerState,
     panel: &P,
+    display: &Display,
     interval: Duration,
     page_secs: f64,
     pinned: Option<Page>,
-    once: bool,
     stop: &AtomicBool,
 ) {
     // Updates seen since the previous frame — the per-second rate.
@@ -521,13 +558,10 @@ fn render_loop<P: Panel>(
         // Icon and charging asterisk blink on opposite phases so both stay
         // readable at the same time.
         let blink = frame_no.is_multiple_of(2);
-        let frame = render(&pages::frame(page, &snapshot, rate, blink, !blink));
+        let frame = render(&pages::frame(page, &snapshot, rate, blink, !blink), display);
         frame_no += 1;
         if let Err(e) = panel.write_frame(&frame) {
             eprintln!("OLED write failed: {}", e);
-        }
-        if once {
-            break;
         }
         // Sleep in small slices so SIGINT stays responsive.
         let slice = interval.min(Duration::from_millis(50));
@@ -726,23 +760,6 @@ mod tests {
     }
 
     #[test]
-    fn render_loop_once_writes_one_frame_and_clears() {
-        let panel = MockPanel::default();
-        let stop = AtomicBool::new(false);
-        render_loop(
-            &broker_state(),
-            &panel,
-            Duration::from_millis(1),
-            5.0,
-            None,
-            true,
-            &stop,
-        );
-        assert_eq!(panel.frames.lock().unwrap().len(), 1);
-        assert!(panel.cleared.load(Ordering::Relaxed));
-    }
-
-    #[test]
     fn render_loop_stops_on_flag() {
         let panel = MockPanel::default();
         // Interval long enough that only the stop flag can end the loop.
@@ -753,7 +770,10 @@ mod tests {
     /// Render the frame the loop would produce for `page` in blink phase.
     fn expected(state: &BrokerState, page: Page, frame_no: u64) -> Framebuffer {
         let blink = frame_no.is_multiple_of(2);
-        render(&pages::frame(page, &state.snapshot(), 0, blink, !blink))
+        render(
+            &pages::frame(page, &state.snapshot(), 0, blink, !blink),
+            &Display::default(),
+        )
     }
 
     /// Run the loop for ~60 ms, then stop it via the flag.
@@ -772,10 +792,10 @@ mod tests {
         render_loop(
             &broker_state(),
             &panel,
+            &Display::default(),
             interval,
             page_secs,
             pinned,
-            false,
             &stop,
         );
         std::mem::take(&mut *panel.frames.lock().unwrap())

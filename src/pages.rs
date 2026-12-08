@@ -4,7 +4,7 @@
 
 use crate::broker;
 use crate::font::text_width;
-use crate::render::{Frame, Line, StatusIcon, ROWS};
+use crate::render::{Frame, Line, StatusIcon};
 
 /// Default Kuksa Databroker endpoint.
 pub const DEFAULT_BROKER: &str = "http://127.0.0.1:55555";
@@ -72,8 +72,8 @@ pub fn frame(
     } else {
         None
     };
-    let lines = match page {
-        Page::Kuksa => [
+    let lines: Vec<Line> = match page {
+        Page::Kuksa => vec![
             Line::Pair(
                 state
                     .server_name
@@ -108,13 +108,12 @@ pub fn frame(
 }
 
 /// Build a frame from static text lines (`once --text`).  Lines beyond
-/// the panel's row count are ignored; missing rows stay empty.
+/// the panel's row count are ignored at render time.
 pub fn text_frame(text: &str) -> Frame {
-    let mut lines: [Line; ROWS] = std::array::from_fn(|_| Line::Full(String::new()));
-    for (slot, line) in lines.iter_mut().zip(text.lines().take(ROWS)) {
-        *slot = Line::Full(line.to_string());
-    }
-    Frame::new(lines, None)
+    Frame::new(
+        text.lines().map(|l| Line::Full(l.to_string())).collect(),
+        None,
+    )
 }
 
 /// Percent value of a watched signal as a whole number, e.g.
@@ -129,7 +128,7 @@ fn pct(state: &broker::State, path: &str) -> String {
 /// System page: load stats, power mode/power, battery voltage and the
 /// charging indicator.  All values come from the VSS subscription; the IP
 /// address shows "n/a" when no signal is available yet.
-fn system_page(state: &broker::State, charge_blink: bool) -> [Line; ROWS] {
+fn system_page(state: &broker::State, charge_blink: bool) -> Vec<Line> {
     // Charging: battery current positive above threshold.
     let charging = state
         .value(P_IBAT)
@@ -156,7 +155,7 @@ fn system_page(state: &broker::State, charge_blink: bool) -> [Line; ROWS] {
         row0.push((ax, "*".to_string()));
     }
 
-    [
+    vec![
         Line::Cells(row0),
         // (row 1: MODE + battery voltage, rows 2/3: load grid)
         Line::Pair(
@@ -192,7 +191,7 @@ fn system_page(state: &broker::State, charge_blink: bool) -> [Line; ROWS] {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::render::render;
+    use crate::render::{render, Display};
 
     /// Build a broker state with the given watch values.
     fn state_with(values: &[(&str, &str)]) -> broker::State {
@@ -208,8 +207,9 @@ mod tests {
     }
 
     #[test]
-    fn text_frame_fits_panel() {
+    fn text_frame_lines() {
         let f = text_frame("one\ntwo");
+        assert_eq!(f.lines.len(), 2);
         match &f.lines[0] {
             Line::Full(t) => assert_eq!(t, "one"),
             other => panic!("expected full line, got {:?}", other),
@@ -218,14 +218,10 @@ mod tests {
             Line::Full(t) => assert_eq!(t, "two"),
             other => panic!("expected full line, got {:?}", other),
         }
-        match &f.lines[ROWS - 1] {
-            Line::Full(t) => assert_eq!(t, ""),
-            other => panic!("expected empty line, got {:?}", other),
-        }
         assert_eq!(f.icon, None);
-        // More lines than rows: the extras are ignored, no panic.
+        // More lines than the panel has rows: render() ignores the extras.
         let f = text_frame("a\nb\nc\nd\ne\nf");
-        assert_eq!(f.lines.len(), ROWS);
+        assert_eq!(f.lines.len(), 6);
     }
 
     #[test]
@@ -382,9 +378,9 @@ mod tests {
     fn frame_renders_within_panel() {
         let state = state_with(&[]);
         for page in [Page::Kuksa, Page::System] {
-            let fb = render(&frame(page, &state, 302, true, true));
-            assert_eq!(fb.0.len(), 512);
-            assert!(fb.0.iter().any(|&b| b != 0));
+            let fb = render(&frame(page, &state, 302, true, true), &Display::default());
+            assert_eq!(fb.bytes.len(), 128 * 32 / 8);
+            assert!(fb.bytes.iter().any(|&b| b != 0));
         }
     }
 }
