@@ -40,9 +40,10 @@ shared `BrokerState` up to date:
   The initial value burst right after (re)connect is skipped so the rate
   reflects real updates.
 
-The latest values of a fixed watch list (CPU/GPU/memory utilization,
-storage, power mode, battery voltage/current, network state) are kept for
-the system page. On connection errors the client reconnects every second.
+The latest values of the signals referenced by the page templates are
+kept — the watch list is derived from the templates (`pages.yaml` or
+the built-in pages), not hard-coded. On connection errors the client
+reconnects every second.
 
 ## main.rs — render loop
 

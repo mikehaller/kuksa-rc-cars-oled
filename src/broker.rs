@@ -13,7 +13,7 @@
 //! The render loop in `main.rs` only reads the shared state — no gRPC
 //! code on the hot path.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::error::Error;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -30,22 +30,6 @@ use proto::{
     value, DataType, Datapoint, EntryType, GetServerInfoRequest, ListMetadataRequest,
     SubscribeRequest,
 };
-
-/// Signals whose latest value is kept for the system page.  All of them
-/// arrive through the existing subscription; the watch list keeps the
-/// per-message filtering cheap.
-const WATCH: [&str; 10] = [
-    "Vehicle.ControlUnit.Central.Health.Resources.Utilization.CPU",
-    "Vehicle.ControlUnit.Central.Health.Resources.Utilization.GPU",
-    "Vehicle.ControlUnit.Central.Health.Resources.Utilization.Memory",
-    "Vehicle.ControlUnit.Central.Health.Resources.Storage.FreePercent",
-    "Vehicle.Constants.System.Power.Mode",
-    "Vehicle.ControlUnit.Central.Health.Resources.Power",
-    "Vehicle.Powertrain.TractionBattery.CurrentVoltage",
-    "Vehicle.Powertrain.TractionBattery.CurrentCurrent",
-    "Vehicle.Connectivity.DefaultIPv4Address",
-    "Vehicle.Connectivity.Network.IsAvailable",
-];
 
 /// Re-fetch server info + metadata this often while subscribed.
 const REFRESH: Duration = Duration::from_secs(30);
@@ -70,8 +54,15 @@ struct Inner {
     connected: AtomicBool,
     /// Cumulative datapoint notifications since (re)connect.
     updates: AtomicU64,
-    /// Latest value of every WATCH signal (display strings).
+    /// Latest value of every watched signal (display strings).
     values: Mutex<HashMap<String, String>>,
+    /// Signals whose latest value is kept (derived from the page
+    /// templates); everything else is only counted for the rate.
+    watch: Mutex<HashSet<String>>,
+    /// All paths of the metadata catalog (for `!ERR` detection).
+    catalog: Mutex<HashSet<String>>,
+    /// Unit of every catalog path (for `${path[unit]}`).
+    units: Mutex<HashMap<String, String>>,
 }
 
 /// Immutable snapshot of the broker state for one rendered frame.
@@ -82,8 +73,12 @@ pub struct State {
     pub actors: usize,
     pub connected: bool,
     pub updates: u64,
-    /// Latest WATCH-signal values (see [`State::value`]).
+    /// Latest watched-signal values (see [`State::value`]).
     pub values: HashMap<String, String>,
+    /// All paths of the metadata catalog.
+    pub catalog: HashSet<String>,
+    /// Unit of every catalog path.
+    pub units: HashMap<String, String>,
 }
 
 impl Default for BrokerState {
@@ -103,6 +98,9 @@ impl BrokerState {
                 connected: AtomicBool::new(false),
                 updates: AtomicU64::new(0),
                 values: Mutex::new(HashMap::new()),
+                watch: Mutex::new(HashSet::new()),
+                catalog: Mutex::new(HashSet::new()),
+                units: Mutex::new(HashMap::new()),
             }),
         }
     }
@@ -133,6 +131,32 @@ impl BrokerState {
             .insert(path.to_string(), value);
     }
 
+    /// Set the signals whose latest value should be kept (the paths
+    /// referenced by the page templates).
+    pub fn set_watch(&self, paths: Vec<String>) {
+        let mut watch = self.inner.watch.lock().unwrap();
+        watch.clear();
+        watch.extend(paths);
+    }
+
+    pub fn is_watched(&self, path: &str) -> bool {
+        self.inner.watch.lock().unwrap().contains(path)
+    }
+
+    pub fn set_catalog(&self, paths: &[String]) {
+        let mut catalog = self.inner.catalog.lock().unwrap();
+        catalog.clear();
+        catalog.extend(paths.iter().cloned());
+    }
+
+    pub fn set_units(&self, units: &[(String, String)]) {
+        let mut map = self.inner.units.lock().unwrap();
+        map.clear();
+        for (path, unit) in units {
+            map.insert(path.clone(), unit.clone());
+        }
+    }
+
     /// Consistent-enough snapshot for one rendered frame.
     pub fn snapshot(&self) -> State {
         State {
@@ -143,14 +167,26 @@ impl BrokerState {
             connected: self.inner.connected.load(Ordering::Relaxed),
             updates: self.inner.updates.load(Ordering::Relaxed),
             values: self.inner.values.lock().unwrap().clone(),
+            catalog: self.inner.catalog.lock().unwrap().clone(),
+            units: self.inner.units.lock().unwrap().clone(),
         }
     }
 }
 
 impl State {
-    /// Latest display value of a WATCH signal, if known.
+    /// Latest display value of a watched signal, if known.
     pub fn value(&self, path: &str) -> Option<&str> {
         self.values.get(path).map(|s| s.as_str())
+    }
+
+    /// True when `path` exists in the metadata catalog.
+    pub fn has_path(&self, path: &str) -> bool {
+        self.catalog.contains(path)
+    }
+
+    /// Unit of `path` from the catalog, if known.
+    pub fn unit(&self, path: &str) -> Option<&str> {
+        self.units.get(path).map(|s| s.as_str())
     }
 }
 
@@ -193,9 +229,12 @@ async fn run_once(state: &BrokerState, endpoint: &str, token: Option<&str>) -> R
     let (name, version) = fetch_server_info(&mut client, token).await?;
     state.set_server(&name, &version);
 
-    // Metadata catalog: count signals and actuators, collect paths.
-    let (signals, actors, paths) = fetch_metadata(&mut client, token).await?;
+    // Metadata catalog: count signals and actuators, collect paths
+    // and units (templates can address both).
+    let (signals, actors, paths, units) = fetch_metadata(&mut client, token).await?;
     state.set_counts(signals, actors);
+    state.set_catalog(&paths);
+    state.set_units(&units);
     state.set_connected(true);
 
     if paths.is_empty() {
@@ -219,10 +258,10 @@ async fn run_once(state: &BrokerState, endpoint: &str, token: Option<&str>) -> R
             msg = stream.message() => {
                 match msg {
                     Ok(Some(resp)) => {
-                        // Record watch-list values (also during the initial
+                        // Record watched values (also during the initial
                         // burst — that is when static signals arrive).
                         for (path, dp) in &resp.entries {
-                            if WATCH.contains(&path.as_str()) {
+                            if state.is_watched(path) {
                                 if let Some(s) = datapoint_to_string(dp) {
                                     state.record_value(path, s);
                                 }
@@ -250,8 +289,10 @@ async fn run_once(state: &BrokerState, endpoint: &str, token: Option<&str>) -> R
                     state.set_server(&name, &version);
                 }
                 match fetch_metadata(&mut client, token).await {
-                    Ok((signals, actors, _)) => {
+                    Ok((signals, actors, paths, units)) => {
                         state.set_counts(signals, actors);
+                        state.set_catalog(&paths);
+                        state.set_units(&units);
                     }
                     Err(e) => eprintln!("kuksa-broker: metadata refresh failed: {}", e),
                 }
@@ -296,7 +337,7 @@ async fn fetch_catalog_async(endpoint: &str, token: Option<&str>) -> Result<Cata
         .await?;
     let mut client = ValClient::new(channel);
     let (name, version) = fetch_server_info(&mut client, token).await?;
-    let (_signals, _actors, paths) = fetch_metadata(&mut client, token).await?;
+    let (_signals, _actors, paths, _units) = fetch_metadata(&mut client, token).await?;
     Ok(CatalogInfo {
         server_name: name,
         server_version: version,
@@ -347,7 +388,7 @@ fn compact_f64(f: f64) -> String {
 async fn fetch_metadata(
     client: &mut ValClient<Channel>,
     token: Option<&str>,
-) -> Result<(usize, usize, Vec<String>), BoxErr> {
+) -> Result<(usize, usize, Vec<String>, Vec<(String, String)>), BoxErr> {
     let mut req = Request::new(ListMetadataRequest {
         root: METADATA_ROOT.to_string(),
         filter: String::new(),
@@ -358,6 +399,7 @@ async fn fetch_metadata(
     let mut signals = 0usize;
     let mut actors = 0usize;
     let mut paths = Vec::new();
+    let mut units = Vec::new();
     for m in resp.metadata {
         if m.data_type == DataType::Unspecified.into() {
             continue; // branch node
@@ -366,9 +408,12 @@ async fn fetch_metadata(
         if m.entry_type == EntryType::Actuator.into() {
             actors += 1;
         }
+        if !m.unit.is_empty() {
+            units.push((m.path.clone(), m.unit.clone()));
+        }
         paths.push(m.path);
     }
-    Ok((signals, actors, paths))
+    Ok((signals, actors, paths, units))
 }
 
 /// Attach the optional JWT auth token (Kuksa convention: `auth-token`
@@ -546,9 +591,9 @@ mod server_tests {
             _: tonic::Request<proto::SubscribeRequest>,
         ) -> Result<tonic::Response<Self::SubscribeStream>, tonic::Status> {
             let mut entries = std::collections::HashMap::new();
-            // One watch-list value.
+            // One watched value.
             entries.insert(
-                WATCH[0].to_string(),
+                "Vehicle.A".to_string(),
                 Datapoint {
                     timestamp: None,
                     value: Some(proto::Value {
@@ -679,6 +724,7 @@ mod server_tests {
         let state = BrokerState::new();
         // The subscription stream ends right after the initial burst, so
         // run_once returns an error — the state is what we assert.
+        state.set_watch(vec!["Vehicle.A".to_string()]);
         let result = run_once(&state, &format!("http://127.0.0.1:{}", port), None).await;
         assert!(result.is_err(), "subscription closed -> expected error");
 
@@ -691,8 +737,11 @@ mod server_tests {
         // The subscription stream ended, so the client marked itself
         // disconnected again (and returned an error above).
         assert!(!s.connected);
-        // Watch-list value recorded from the subscription burst.
-        assert_eq!(s.value(WATCH[0]), Some("12.5"));
+        // Watched value recorded from the subscription burst; the catalog
+        // and units are populated from ListMetadata.
+        assert_eq!(s.value("Vehicle.A"), Some("12.5"));
+        assert!(s.has_path("Vehicle.A"));
+        assert!(!s.has_path("Vehicle.Branch"));
 
         server.abort();
     }

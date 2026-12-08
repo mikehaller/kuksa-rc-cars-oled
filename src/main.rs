@@ -32,7 +32,7 @@ use kuksa_oled_display::config;
 use kuksa_oled_display::font::Font;
 use kuksa_oled_display::i2c::I2cBus;
 use kuksa_oled_display::oled_ssd1306::Ssd1306;
-use kuksa_oled_display::pages::{self, Page};
+use kuksa_oled_display::pages::{self, PageSet};
 use kuksa_oled_display::render::{render, Display, Framebuffer};
 
 static STOP: AtomicBool = AtomicBool::new(false);
@@ -118,7 +118,7 @@ struct RawCli {
     /// `serve` only: page rotation period in seconds (0 disables).
     page_secs: Option<f64>,
     /// Page selection: `serve` pins one page, `once` requires it.
-    page: Option<Page>,
+    page: Option<String>,
     /// `once` only: static text lines to render.
     text: Option<String>,
     /// `dump` only: output image file.
@@ -148,7 +148,7 @@ struct Cli {
     /// `serve` only: page rotation period in seconds (0 disables).
     page_secs: f64,
     /// Page selection: `serve` pins one page, `once` requires it.
-    page: Option<Page>,
+    page: Option<String>,
     /// `once` only: static text lines to render.
     text: Option<String>,
     /// `dump` only: output image file.
@@ -184,17 +184,9 @@ fn resolve(raw: &RawCli, cfg: &config::Config) -> Result<Cli, String> {
         oled_height: raw.oled_height.unwrap_or(cfg.oled.height),
         interval: raw.interval.unwrap_or(cfg.serve.interval),
         page_secs: raw.page_secs.unwrap_or(cfg.serve.page_secs),
-        page: match (&raw.page, &cfg.page) {
-            (Some(p), _) => Some(*p),
-            (None, Some(name)) => Some(Page::parse(name).ok_or_else(|| {
-                format!(
-                    "{}: page '{}' is not 'kuksa' or 'system'",
-                    config::CONFIG_FILE,
-                    name
-                )
-            })?),
-            (None, None) => None,
-        },
+        // Page names are validated against the page configuration in
+        // the commands (they need to read `pages.yaml` first).
+        page: raw.page.clone().or(cfg.page.clone()),
         text: raw.text.clone(),
         outfile: raw.outfile.clone(),
         font_path: raw.font.clone().or(cfg.font.path.clone()),
@@ -363,15 +355,7 @@ fn parse(argv: &[String]) -> Result<ParseResult, String> {
                     .and_then(|v| v.parse().ok())
                     .filter(|v| *v >= 0.0)
             }
-            "--page" => {
-                cli.page = match next("--page", &mut fail).as_deref().and_then(Page::parse) {
-                    Some(page) => Some(page),
-                    None => {
-                        fail = Some("--page expects 'kuksa' or 'system'".to_string());
-                        None
-                    }
-                };
-            }
+            "--page" => cli.page = next("--page", &mut fail),
             "--text" => cli.text = next("--text", &mut fail),
             "--font" => cli.font = next("--font", &mut fail),
             "--font-size" => {
@@ -421,8 +405,9 @@ fn print_help() {
          \x20 --oled-width N       panel width in pixels (default 128)\n\
          \x20 --oled-height N      panel height in pixels, multiple of 8\n\
          \x20                        (default 32)\n\
-         \x20 --page NAME          page to render: 'kuksa' or 'system'\n\
-         \x20                        (serve: pin one page; once: required)\n\
+         \x20 --page NAME          page to render: a name from 'pages.yaml'\n\
+         \x20                        (or built-in 'kuksa'/'system'); serve:\n\
+         \x20                        pin one page, once: required\n\
          \x20 --text LINES         (once) render these text lines, '\\n' separates\n\
          \x20 --outfile FILE       (dump) output image file (.ppm or\n\
          \x20                        .png by extension)\n\
@@ -437,7 +422,9 @@ fn print_help() {
          \x20 -h, --help           this text\n\
          \n\
          Settings are optionally read from 'kuksa-oled-display.yaml' in\n\
-         the working directory; command-line flags take precedence.\n",
+         the working directory; command-line flags take precedence.\n\
+         Page layouts come from 'pages.yaml' (built-in 'kuksa' and\n\
+         'system' pages when it is absent).\n",
         env!("CARGO_PKG_VERSION")
     );
 }
@@ -500,9 +487,33 @@ fn open_panel(cli: &Cli) -> Ssd1306<I2cBus> {
         .unwrap_or_else(|e| panic!("SSD1306 init failed: {}", e))
 }
 
-/// Spawn the background broker client and wait for the first data.
-fn spawn_broker(cli: &Cli) -> BrokerState {
+/// Load `pages.yaml` (or the built-in defaults); exit on a malformed file.
+fn load_pages() -> PageSet {
+    pages::PageSet::load().unwrap_or_else(|e| {
+        eprintln!("error: {}", e);
+        std::process::exit(2);
+    })
+}
+
+/// Exit unless `name` is a configured page.
+fn check_page(pages: &PageSet, name: Option<&String>) {
+    if let Some(name) = name {
+        if !pages.has(name) {
+            eprintln!(
+                "error: unknown page '{}' (see {} or --help)",
+                name,
+                pages::PAGES_FILE
+            );
+            std::process::exit(2);
+        }
+    }
+}
+
+/// Spawn the background broker client (watching the paths the page
+/// templates reference) and return its shared state.
+fn spawn_broker(cli: &Cli, pages: &PageSet) -> BrokerState {
     let state = BrokerState::new();
+    state.set_watch(pages.watched_paths());
     broker::spawn(state.clone(), cli.broker.clone(), cli.token.clone());
     state
 }
@@ -549,7 +560,9 @@ impl Panel for ConsolePanel {
 /// `serve`: render pages on the OLED until SIGINT/SIGTERM.
 fn cmd_serve(cli: &Cli) {
     install_signal_handlers();
-    let state = spawn_broker(cli);
+    let pages = load_pages();
+    check_page(&pages, cli.page.as_ref());
+    let state = spawn_broker(cli, &pages);
     let font = load_font(cli);
     let d = display(cli);
     let ctx = RenderCtx {
@@ -557,7 +570,8 @@ fn cmd_serve(cli: &Cli) {
         font: &font,
         interval: Duration::from_secs_f64(cli.interval),
         page_secs: cli.page_secs,
-        pinned: cli.page,
+        pinned: cli.page.clone(),
+        pages: &pages,
     };
     match cli.renderer {
         Renderer::Console => render_loop(&state, &ConsolePanel, &ctx, &STOP),
@@ -627,15 +641,20 @@ fn cmd_check(cli: &Cli) -> i32 {
     }
 }
 
-/// `dump`: render one page and write it to `--outfile` (PPM).
+/// `dump`: render one page and write it to `--outfile` (PPM or PNG).
 fn cmd_dump(cli: &Cli) {
     let path = cli.outfile.clone().expect("validated by parse");
-    let state = spawn_broker(cli);
+    let pages = load_pages();
+    check_page(&pages, cli.page.as_ref());
+    let state = spawn_broker(cli, &pages);
     let (snapshot, rate) = broker_snapshot(&state);
-    let page = cli.page.unwrap_or(Page::Kuksa);
+    let page = cli
+        .page
+        .clone()
+        .unwrap_or_else(|| pages.names().first().cloned().expect("page configured"));
     let font = load_font(cli);
     let frame = render(
-        &pages::frame(page, &snapshot, rate, true, true, &font),
+        &pages::frame(&page, &snapshot, rate, true, &pages),
         &display(cli),
         &font,
     );
@@ -650,7 +669,7 @@ fn cmd_dump(cli: &Cli) {
         frame.to_ppm()
     };
     std::fs::write(&path, data).unwrap_or_else(|e| panic!("cannot write {}: {}", path, e));
-    eprintln!("wrote {} (page {:?})", path, page);
+    eprintln!("wrote {} (page {})", path, page);
 }
 
 /// `signals`: list all VSS signal paths from the databroker catalog.
@@ -675,10 +694,12 @@ fn cmd_once(cli: &Cli) {
     let frame = match &cli.text {
         Some(text) => pages::text_frame(text),
         None => {
-            let state = spawn_broker(cli);
+            let pages = load_pages();
+            let page = cli.page.clone().expect("validated by resolve");
+            check_page(&pages, Some(&page));
+            let state = spawn_broker(cli, &pages);
             let (snapshot, rate) = broker_snapshot(&state);
-            let page = cli.page.expect("validated by parse");
-            pages::frame(page, &snapshot, rate, true, true, &font)
+            pages::frame(&page, &snapshot, rate, true, &pages)
         }
     };
     let framebuffer = render(&frame, &display(cli), &font);
@@ -723,7 +744,9 @@ struct RenderCtx<'a> {
     /// Page rotation period in seconds (0 disables rotation).
     page_secs: f64,
     /// Pinned page (None: rotate).
-    pinned: Option<Page>,
+    pinned: Option<String>,
+    /// Page configuration (names, templates, parameters).
+    pages: &'a PageSet,
 }
 
 /// Render loop: rotates pages, writes frames until `stop` is set, and
@@ -732,7 +755,12 @@ fn render_loop<P: Panel>(state: &BrokerState, panel: &P, ctx: &RenderCtx, stop: 
     // Updates seen since the previous frame — the per-second rate.
     let mut last_updates = 0u64;
     let mut frame_no = 0u64;
-    let mut page = ctx.pinned.unwrap_or(Page::Kuksa);
+    let names = ctx.pages.names();
+    let mut page_idx = ctx
+        .pinned
+        .as_ref()
+        .and_then(|p| names.iter().position(|n| n == p))
+        .unwrap_or(0);
     let mut page_start = Instant::now();
 
     while !stop.load(Ordering::Relaxed) {
@@ -741,17 +769,16 @@ fn render_loop<P: Panel>(state: &BrokerState, panel: &P, ctx: &RenderCtx, stop: 
             && ctx.page_secs > 0.0
             && page_start.elapsed().as_secs_f64() >= ctx.page_secs
         {
-            page = page.other();
+            page_idx = (page_idx + 1) % names.len();
             page_start = Instant::now();
         }
         let snapshot = state.snapshot();
         let rate = snapshot.updates.wrapping_sub(last_updates);
         last_updates = snapshot.updates;
-        // Icon and charging asterisk blink on opposite phases so both stay
-        // readable at the same time.
+        // The status icon blinks every other frame.
         let blink = frame_no.is_multiple_of(2);
         let frame = render(
-            &pages::frame(page, &snapshot, rate, blink, !blink, ctx.font),
+            &pages::frame(&names[page_idx], &snapshot, rate, blink, ctx.pages),
             ctx.display,
             ctx.font,
         );
@@ -861,7 +888,7 @@ mod tests {
         assert_eq!(a.broker, "http://10.0.0.5:8090"); // scheme added
         assert_eq!(a.token.as_deref(), Some("jwt.txt"));
         assert_eq!(a.page_secs, 0.0);
-        assert_eq!(a.page, Some(Page::System));
+        assert_eq!(a.page.as_deref(), Some("system"));
     }
 
     #[test]
@@ -891,12 +918,14 @@ mod tests {
             ..Default::default()
         };
         let a = resolve(&parse_ok(&["once", "--text", "x"]), &cfg).unwrap();
-        assert_eq!(a.page, Some(Page::System));
-        let cfg = config::Config {
-            page: Some("bogus".to_string()),
-            ..Default::default()
-        };
-        assert!(resolve(&parse_ok(&["once", "--text", "x"]), &cfg).is_err());
+        assert_eq!(a.page.as_deref(), Some("system"));
+        // CLI wins over the config file.
+        let a = resolve(
+            &parse_ok(&["once", "--text", "x", "--page", "custom"]),
+            &cfg,
+        )
+        .unwrap();
+        assert_eq!(a.page.as_deref(), Some("custom"));
     }
 
     #[test]
@@ -926,13 +955,11 @@ mod tests {
     }
 
     #[test]
-    fn bad_page_fails() {
-        assert!(parse(&[
-            "once".to_string(),
-            "--page".to_string(),
-            "bogus".to_string()
-        ])
-        .is_err());
+    fn page_name_is_free_form() {
+        // Page names are only validated against the page configuration
+        // at run time, not while parsing.
+        let raw = parse_ok(&["once", "--page", "whatever"]);
+        assert_eq!(raw.page.as_deref(), Some("whatever"));
     }
 
     #[test]
@@ -1059,11 +1086,12 @@ mod tests {
         FONT.get_or_init(|| Font::default_font().expect("bundled font"))
     }
 
-    fn expected(state: &BrokerState, page: Page, frame_no: u64) -> Framebuffer {
+    fn expected(state: &BrokerState, page: &str, frame_no: u64) -> Framebuffer {
         let blink = frame_no.is_multiple_of(2);
         let font = test_font();
+        let pages = PageSet::load().expect("built-in defaults load");
         render(
-            &pages::frame(page, &state.snapshot(), 0, blink, !blink, font),
+            &pages::frame(page, &state.snapshot(), 0, blink, &pages),
             &Display::default(),
             font,
         )
@@ -1073,7 +1101,7 @@ mod tests {
     fn run_for(
         panel: MockPanel,
         page_secs: f64,
-        pinned: Option<Page>,
+        pinned: Option<String>,
         interval: Duration,
     ) -> Vec<Framebuffer> {
         let stop = std::sync::Arc::new(AtomicBool::new(false));
@@ -1083,12 +1111,14 @@ mod tests {
             s.store(true, Ordering::Relaxed);
         });
         let display = Display::default();
+        let pages = PageSet::load().expect("built-in defaults load");
         let ctx = RenderCtx {
             display: &display,
             font: test_font(),
             interval,
             page_secs,
             pinned,
+            pages: &pages,
         };
         render_loop(&broker_state(), &panel, &ctx, &stop);
         std::mem::take(&mut *panel.frames.lock().unwrap())
@@ -1101,7 +1131,7 @@ mod tests {
         assert!(frames.len() >= 2, "expected several frames");
         let state = broker_state();
         for (i, f) in frames.iter().enumerate() {
-            assert_eq!(f, &expected(&state, Page::Kuksa, i as u64));
+            assert_eq!(f, &expected(&state, "kuksa", i as u64));
         }
     }
 
@@ -1121,8 +1151,8 @@ mod tests {
         let mut saw_kuksa = false;
         let mut saw_system = false;
         for f in &frames {
-            let is_kuksa = (0..2).any(|i| f == &expected(&state, Page::Kuksa, i));
-            let is_system = (0..2).any(|i| f == &expected(&state, Page::System, i));
+            let is_kuksa = (0..2).any(|i| f == &expected(&state, "kuksa", i));
+            let is_system = (0..2).any(|i| f == &expected(&state, "system", i));
             assert!(is_kuksa || is_system, "unexpected frame rendered");
             saw_kuksa |= is_kuksa;
             saw_system |= is_system;
@@ -1135,12 +1165,12 @@ mod tests {
         let frames = run_for(
             MockPanel::default(),
             0.001,
-            Some(Page::System),
+            Some("system".to_string()),
             Duration::ZERO,
         );
         let state = broker_state();
         for (i, f) in frames.iter().enumerate() {
-            assert_eq!(f, &expected(&state, Page::System, i as u64), "frame {}", i);
+            assert_eq!(f, &expected(&state, "system", i as u64), "frame {}", i);
         }
     }
 }

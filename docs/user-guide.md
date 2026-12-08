@@ -33,28 +33,31 @@ kuksa-oled-display serve --token jwt.txt        # with JWT authentication
 Running without a command prints the help text.
 
 The program connects to the Databroker, subscribes to all signals and
-starts rendering. Two pages rotate every 5 seconds:
+starts rendering. Pages rotate every 5 seconds (`--page-secs`); pin one
+page with `--page`. Without a `pages.yaml` (see below), two built-in
+pages rotate:
 
-### Kuksa page
+### Built-in pages
+
+**kuksa** — Databroker name/version, VSS signal/actor counts and the
+observed update rate:
 
 ```text
-databroker                       0.7.2   Databroker name/version
-273 VSS Signals 6 Actors                signal/actor counts
-VSS Updates                    302/s     observed update rate
+databroker 0.7.2
+273 VSS Signals 6 Actors
+VSS Updates                      302/s
 ```
 
-### System page
+**system** — low-voltage battery voltage, current and power:
 
 ```text
-IP: 192.0.2.15                        IP address (or "IP: offline")
-MODE: MAXN                      12.9V   power mode / battery voltage
-CPU  GPU  RAM  DSK  PWR
-10%  0%   21%  43%  1.3W               load and power draw
+BAT  12.9 V
+CUR  3.20 A
+PWR  41 W
 ```
 
 The top-right icon shows a check mark while connected and a warning
-triangle when the connection is down. While the battery is charging, a
-blinking `*` appears on the system page.
+triangle when the connection is down.
 
 ## Options
 
@@ -69,7 +72,7 @@ blinking `*` appears on the system page.
 | `--font <file>` | bundled | TTF font file (any TrueType font). |
 | `--font-size <px>` | `7.0` | Font size in pixels (em). |
 | `--renderer <name>` | `oled` | Output: `oled` or `console` (serve/once). |
-| `--page <name>` | — | Page to render: `kuksa` or `system`. |
+| `--page <name>` | — | Page to render: a `pages.yaml` name or a built-in one. |
 | `--text <lines>` | — | `once` only: render these text lines (`\n` separates). |
 | `--outfile <file>` | — | `dump` only: image file; PNG for `.png`, else PPM. |
 | `--interval <secs>` | `1.0` | `serve` only: refresh interval. |
@@ -101,6 +104,48 @@ serve:
   page_secs: 5.0
 page: kuksa
 ```
+
+## Page configuration
+
+Page layouts live in an optional `pages.yaml` in the working directory;
+without it the built-in pages are used. A page is a multi-line template
+with `${...}` variables:
+
+```yaml
+parameter:
+  name: John
+  unit: km/h
+
+aliases:
+  speed: ${Vehicle.Speed:.0f}
+
+pages:
+  greeting: |
+    Hello ${name}!
+    Current Speed: ${speed} ${unit}
+  battery: |
+    BAT ${Vehicle.LowVoltageBattery.CurrentVoltage:.1f%--} V
+```
+
+Variable syntax:
+
+| Syntax | Resolves to |
+|--------|-------------|
+| `${name}` | parameter, alias or built-in variable |
+| `${Vehicle.Speed}` | current value of a VSS signal |
+| `${Vehicle.Speed[unit]}` | the signal's unit from the catalog |
+| `${name:.2f}` | numeric formatting (`.Nf`, `+`, `0`, width) |
+| `${name:.2f%n/a}` | default value when nothing is available |
+
+Built-in variables: `broker.name`, `broker.version`, `signals`,
+`actors`, `rate` (updates per second) and `connected`.
+
+Values that are not available yet render as blank; paths missing from
+the VSS catalog render as `!ERR` (unless a default is given). A literal
+dollar sign is written `\$`, a backslash as `\\`.
+
+Only the signals referenced by the templates are kept; unknown page
+names are rejected at startup.
 
 ## Commands
 

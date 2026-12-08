@@ -92,16 +92,15 @@ kuksa-oled-display serve
 
 The pages rotate every 5 seconds (`--page-secs`):
 
-- **kuksa page** — Databroker name/version, provider line, the number
-  of VSS signals/actors in the catalog and the current update rate.
+- **kuksa page** — Databroker name/version, the number of VSS
+  signals/actors in the catalog and the current update rate.
   The status icon shows a check mark while connected.
-- **system page** — IP address (and a blinking `*` while charging),
-  power mode, battery voltage and a CPU/GPU/RAM/DSK/PWR load grid.
+- **system page** — low-voltage battery voltage, current and power.
 
-Cells whose VSS path is not in the catalog show `-`.  The provider
-overlay supplies `Vehicle.LowVoltageBattery.*` and `Vehicle.RCCars.*`;
-whether the remaining default paths exist depends on the loaded VSS
-catalog.
+Pages are templates with `${...}` variables; custom layouts go into a
+`pages.yaml` in the working directory.  Values that are not available
+yet render as blank; the provider overlay supplies
+`Vehicle.LowVoltageBattery.*` and `Vehicle.RCCars.*`.
 
 Press Ctrl-C: the panel must go black before the process exits.
 

@@ -5,13 +5,13 @@ A small Rust client that shows live vehicle data from the
 SSD1306 OLED display (I²C).
 
 The program connects to the Kuksa Databroker via the VAL v2 gRPC API,
-subscribes to the vehicle signals and renders two rotating status pages on
-the panel:
+subscribes to the vehicle signals and renders rotating status pages on
+the panel. Page layouts are templates with `${...}` macros, configured
+via `pages.yaml`; built-in pages:
 
 - **Kuksa page** — Databroker name/version, VSS signal/actor counts
   and the observed update rate.
-- **System page** — IP address, power mode, battery voltage, CPU/GPU/RAM/
-  disk load and power draw.
+- **System page** — low-voltage battery voltage, current and power.
 
 A status icon in the top-right corner indicates the connection state
 (check mark while connected, warning triangle otherwise).
@@ -27,6 +27,9 @@ Documentation: [User Guide](docs/user-guide.md) |
 - SSD1306 driver with page addressing; configurable I²C bus and address.
 - Runtime TTF rasterization (fontdue): the bundled DejaVu Sans is the
   default, any other TrueType font can be selected (`--font`).
+- Configurable page templates (`pages.yaml`) with `${...}` variables,
+  formatting, defaults and aliases; the broker watch list is derived
+  from the templates.
 - Static musl cross-build script for aarch64 targets.
 
 ## Building
@@ -69,8 +72,9 @@ Options:
   --font-size <px>       font size in pixels (default: 7.0)
   --renderer <name>      frame output: 'oled' (default) or 'console'
                          (ASCII art on stdout; serve/once only)
-  --page <name>          page to render: 'kuksa' or 'system'
-                         (serve: pin one page; once: required)
+  --page <name>          page to render: a name from 'pages.yaml'
+                         (or built-in 'kuksa'/'system'); serve:
+                         pin one page, once: required
   --text <lines>         (once) render these text lines, '\n' separates
   --outfile <file>       (dump) output image file (.ppm or .png)
   --interval <secs>      (serve) refresh interval in seconds (default: 1.0)

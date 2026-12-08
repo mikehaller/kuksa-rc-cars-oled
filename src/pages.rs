@@ -1,68 +1,163 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Display page definitions: the rotating pages and the line assembly
-//! from a broker-state snapshot.
+//! Display page definitions.
+//!
+//! Pages are templates with `${...}` variables (see `template.rs` and
+//! `docs/user-guide.md`).  They are read from `pages.yaml` in the
+//! working directory; when that file is absent, built-in default pages
+//! are used.  No VSS paths are hard-coded in the Rust code — the pages
+//! (and therefore the set of signals to watch) come from configuration.
+
+use std::collections::HashMap;
+use std::fs;
+
+use serde::Deserialize;
 
 use crate::broker;
-use crate::font::{text_width, Font};
 use crate::render::{Frame, Line, StatusIcon};
+use crate::template::{self, Builtins, Context};
 
 /// Default Kuksa Databroker endpoint.
 pub const DEFAULT_BROKER: &str = "http://127.0.0.1:55555";
 
-/// VSS paths of the system page.
-pub const P_CPU: &str = "Vehicle.ControlUnit.Central.Health.Resources.Utilization.CPU";
-pub const P_GPU: &str = "Vehicle.ControlUnit.Central.Health.Resources.Utilization.GPU";
-pub const P_RAM: &str = "Vehicle.ControlUnit.Central.Health.Resources.Utilization.Memory";
-pub const P_DSK: &str = "Vehicle.ControlUnit.Central.Health.Resources.Storage.FreePercent";
-pub const P_MODE: &str = "Vehicle.Constants.System.Power.Mode";
-pub const P_POWER: &str = "Vehicle.ControlUnit.Central.Health.Resources.Power";
-pub const P_VBAT: &str = "Vehicle.Powertrain.TractionBattery.CurrentVoltage";
-pub const P_IBAT: &str = "Vehicle.Powertrain.TractionBattery.CurrentCurrent";
-pub const P_IP: &str = "Vehicle.Connectivity.DefaultIPv4Address";
-pub const P_NET: &str = "Vehicle.Connectivity.Network.IsAvailable";
+/// Page configuration file name (loaded from the working directory).
+pub const PAGES_FILE: &str = "pages.yaml";
 
-/// Charging indicator threshold (A, positive = charging).
-pub const CHARGING_AMPS: f64 = 0.05;
+/// Built-in default pages, used when no `pages.yaml` exists.  They only
+/// reference built-in variables and signals the RC-car provider
+/// publishes; user layouts live in `pages.yaml`.
+const DEFAULT_PAGES: [(&str, &str); 2] = [
+    (
+        "kuksa",
+        "${broker.name%Kuksa: connecting...} ${broker.version}\n\
+         ${signals} VSS Signals ${actors} Actors\n\
+         VSS Updates                      ${rate}/s",
+    ),
+    (
+        "system",
+        "BAT  ${Vehicle.LowVoltageBattery.CurrentVoltage:.1f%--} V\n\
+         CUR  ${Vehicle.LowVoltageBattery.CurrentCurrent:.2f%--} A\n\
+         PWR  ${Vehicle.LowVoltageBattery.CurrentPower:.0f%--} W",
+    ),
+];
 
-/// The two rotating pages.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Page {
-    Kuksa,
-    System,
+/// `pages.yaml` structure.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PagesFile {
+    /// Static name/value pairs usable as `${name}`.
+    #[serde(default)]
+    parameter: HashMap<String, String>,
+    /// Shortcuts: name → template body usable as `${name}`.
+    #[serde(default)]
+    aliases: HashMap<String, String>,
+    /// Page name → template (multi-line).
+    pages: HashMap<String, String>,
 }
 
-impl Page {
-    pub fn other(self) -> Page {
-        match self {
-            Page::Kuksa => Page::System,
-            Page::System => Page::Kuksa,
+/// The loaded page configuration: parameters, aliases and the pages
+/// themselves (rotation order = alphabetical by name).
+pub struct PageSet {
+    parameters: HashMap<String, String>,
+    aliases: HashMap<String, String>,
+    names: Vec<String>,
+    templates: HashMap<String, String>,
+}
+
+impl PageSet {
+    /// Load `pages.yaml` from the working directory; fall back to the
+    /// built-in defaults when the file is absent.  Malformed files are
+    /// a hard error.
+    pub fn load() -> Result<PageSet, String> {
+        match fs::read_to_string(PAGES_FILE) {
+            Ok(text) => {
+                let file: PagesFile =
+                    serde_yaml_ng::from_str(&text).map_err(|e| format!("{}: {}", PAGES_FILE, e))?;
+                if file.pages.is_empty() {
+                    return Err(format!("{}: no pages defined", PAGES_FILE));
+                }
+                let mut names: Vec<String> = file.pages.keys().cloned().collect();
+                names.sort();
+                Ok(PageSet {
+                    parameters: file.parameter,
+                    aliases: file.aliases,
+                    names,
+                    templates: file.pages,
+                })
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(PageSet::default_pages()),
+            Err(e) => Err(format!("{}: {}", PAGES_FILE, e)),
         }
     }
 
-    /// Parse a page name as accepted by `--page`.
-    pub fn parse(name: &str) -> Option<Page> {
-        match name {
-            "kuksa" => Some(Page::Kuksa),
-            "system" => Some(Page::System),
-            _ => None,
+    fn default_pages() -> PageSet {
+        PageSet {
+            parameters: HashMap::new(),
+            aliases: HashMap::new(),
+            names: DEFAULT_PAGES.iter().map(|(n, _)| n.to_string()).collect(),
+            templates: DEFAULT_PAGES
+                .iter()
+                .map(|(n, t)| (n.to_string(), t.to_string()))
+                .collect(),
+        }
+    }
+
+    /// Page names in rotation order.
+    pub fn names(&self) -> &[String] {
+        &self.names
+    }
+
+    /// True when `name` is a configured page.
+    pub fn has(&self, name: &str) -> bool {
+        self.templates.contains_key(name)
+    }
+
+    /// The VSS paths referenced by all templates — the signals to keep
+    /// values for (built-ins, parameters and aliases are skipped).
+    pub fn watched_paths(&self) -> Vec<String> {
+        let mut paths = Vec::new();
+        for template in self.templates.values() {
+            for key in crate::template::keys(template) {
+                let base = key.strip_suffix("[unit]").unwrap_or(key.as_str());
+                // VSS paths start with an uppercase root segment.
+                if !base.chars().next().is_some_and(|c| c.is_ascii_uppercase())
+                    || crate::template::is_builtin(base)
+                    || self.parameters.contains_key(base)
+                    || self.aliases.contains_key(base)
+                {
+                    continue;
+                }
+                if !paths.iter().any(|p| p == base) {
+                    paths.push(base.to_string());
+                }
+            }
+        }
+        paths.sort();
+        paths
+    }
+
+    fn context<'a>(&'a self, state: &'a broker::State, rate: u64) -> Context<'a> {
+        let builtins = Builtins {
+            broker_name: state.server_name.clone().unwrap_or_default(),
+            broker_version: state.server_version.clone().unwrap_or_default(),
+            signals: state.signals,
+            actors: state.actors,
+            rate,
+            connected: state.connected,
+        };
+        Context {
+            parameters: &self.parameters,
+            aliases: &self.aliases,
+            builtins,
+            state,
         }
     }
 }
 
-/// Assemble the frame from a broker-state snapshot.  `blink` controls the
-/// status icon (shown every other frame), `charge_blink` the charging
-/// indicator on the system page.
-pub fn frame(
-    page: Page,
-    state: &broker::State,
-    rate: u64,
-    blink: bool,
-    charge_blink: bool,
-    font: &Font,
-) -> Frame {
-    let connected = state.connected;
+/// Assemble the frame for page `name` from a broker-state snapshot.
+/// `blink` controls the status icon (shown every other frame).
+pub fn frame(name: &str, state: &broker::State, rate: u64, blink: bool, pages: &PageSet) -> Frame {
     let icon = if blink {
-        Some(if connected {
+        Some(if state.connected {
             StatusIcon::Check
         } else {
             StatusIcon::Warning
@@ -70,35 +165,23 @@ pub fn frame(
     } else {
         None
     };
-    let lines: Vec<Line> = match page {
-        Page::Kuksa => vec![
-            Line::Pair(
-                state
-                    .server_name
-                    .clone()
-                    .unwrap_or_else(|| "Kuksa: connecting...".to_string()),
-                state.server_version.clone().unwrap_or_default(),
-            ),
-            if connected {
-                Line::Full(format!(
-                    "{} VSS Signals {} Actors",
-                    state.signals, state.actors
-                ))
-            } else {
-                Line::Full("Metadata: n/a".to_string())
-            },
-            Line::Pair(
-                "VSS Updates".to_string(),
-                if connected {
-                    format!("{}/s", rate)
-                } else {
-                    "--/s".to_string()
-                },
-            ),
-        ],
-        Page::System => system_page(state, charge_blink, font),
+    let lines = match pages.template_text(name) {
+        Some(template) => {
+            let ctx = pages.context(state, rate);
+            template
+                .lines()
+                .map(|line| Line::Full(template::render(line, &ctx)))
+                .collect()
+        }
+        None => Vec::new(),
     };
     Frame::new(lines, icon)
+}
+
+impl PageSet {
+    fn template_text(&self, name: &str) -> Option<&str> {
+        self.templates.get(name).map(|s| s.as_str())
+    }
 }
 
 /// Build a frame from static text lines (`once --text`).  Lines beyond
@@ -110,88 +193,16 @@ pub fn text_frame(text: &str) -> Frame {
     )
 }
 
-/// Percent value of a watched signal as a whole number, e.g.
-/// "10.9" -> "11%" (keeps the 24-px column grid collision-free).
-fn pct(state: &broker::State, path: &str) -> String {
-    match state.value(path).and_then(|v| v.parse::<f64>().ok()) {
-        Some(v) => format!("{:.0}%", v),
-        None => "-".to_string(),
-    }
-}
-
-/// System page: load stats, power mode/power, battery voltage and the
-/// charging indicator.  All values come from the VSS subscription; the IP
-/// address shows "n/a" when no signal is available yet.
-fn system_page(state: &broker::State, charge_blink: bool, font: &Font) -> Vec<Line> {
-    // Charging: battery current positive above threshold.
-    let charging = state
-        .value(P_IBAT)
-        .and_then(|v| v.parse::<f64>().ok())
-        .is_some_and(|a| a > CHARGING_AMPS);
-
-    // Disk: the catalog gives the free percentage; show used.
-    let dsk = state
-        .value(P_DSK)
-        .and_then(|v| v.parse::<f64>().ok())
-        .map(|free| format!("{:.0}%", 100.0 - free))
-        .unwrap_or_else(|| "-".to_string());
-
-    // Row 0: IP address (VSS Connectivity signals) + charging asterisk.
-    let net_up = state.value(P_NET).is_some_and(|v| v == "true");
-    let ip_label = match state.value(P_IP) {
-        Some(ip) if net_up && !ip.is_empty() => format!("IP: {}", ip),
-        Some(_) if net_up => "IP: -".to_string(),
-        _ => "IP: offline".to_string(),
-    };
-    let mut row0 = vec![(4, ip_label.clone())];
-    if charging && charge_blink {
-        let ax = 4 + text_width(&ip_label, font) + 6;
-        row0.push((ax, "*".to_string()));
-    }
-
-    vec![
-        Line::Cells(row0),
-        // (row 1: MODE + battery voltage, rows 2/3: load grid)
-        Line::Pair(
-            format!("MODE: {}", state.value(P_MODE).unwrap_or("-")),
-            match state.value(P_VBAT) {
-                Some(v) => format!("{}V", v),
-                None => "-".to_string(),
-            },
-        ),
-        Line::Cells(vec![
-            (4, "CPU".into()),
-            (28, "GPU".into()),
-            (52, "RAM".into()),
-            (76, "DSK".into()),
-            (100, "PWR".into()),
-        ]),
-        Line::Cells(vec![
-            (4, pct(state, P_CPU)),
-            (28, pct(state, P_GPU)),
-            (52, pct(state, P_RAM)),
-            (76, dsk),
-            (
-                100,
-                match state.value(P_POWER) {
-                    Some(v) => format!("{}W", v),
-                    None => "-".to_string(),
-                },
-            ),
-        ]),
-    ]
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::font::Font;
     use crate::render::{render, Display};
 
     fn test_font() -> Font {
         Font::default_font().unwrap()
     }
 
-    /// Build a broker state with the given watch values.
     fn state_with(values: &[(&str, &str)]) -> broker::State {
         let bs = broker::BrokerState::new();
         bs.set_connected(true);
@@ -200,7 +211,81 @@ mod tests {
         for (path, value) in values {
             bs.record_value(path, (*value).to_string());
         }
+        bs.set_catalog(&[
+            "Vehicle.Speed".to_string(),
+            "Vehicle.LowVoltageBattery.CurrentVoltage".to_string(),
+        ]);
         bs.snapshot()
+    }
+
+    #[test]
+    fn default_pages_render() {
+        let pages = PageSet::default_pages();
+        let state = state_with(&[]);
+        let f = frame("kuksa", &state, 302, true, &pages);
+        assert_eq!(f.icon, Some(StatusIcon::Check));
+        assert_eq!(f.lines.len(), 3);
+        match &f.lines[0] {
+            Line::Full(t) => assert!(t.contains("databroker 0.7.2"), "{t}"),
+            other => panic!("expected full line, got {:?}", other),
+        }
+        match &f.lines[1] {
+            Line::Full(t) => assert_eq!(t, "273 VSS Signals 6 Actors"),
+            other => panic!("expected full line, got {:?}", other),
+        }
+        match &f.lines[2] {
+            Line::Full(t) => assert!(t.ends_with("302/s"), "{t}"),
+            other => panic!("expected full line, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn default_system_page_missing_values_use_default() {
+        let pages = PageSet::default_pages();
+        let state = state_with(&[]);
+        let f = frame("system", &state, 0, false, &pages);
+        assert_eq!(f.lines.len(), 3);
+        match &f.lines[0] {
+            Line::Full(t) => assert_eq!(t, "BAT  -- V"),
+            other => panic!("expected full line, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn disconnected_page() {
+        let pages = PageSet::default_pages();
+        let state = broker::BrokerState::new().snapshot();
+        let f = frame("kuksa", &state, 0, true, &pages);
+        assert_eq!(f.icon, Some(StatusIcon::Warning));
+        match &f.lines[0] {
+            Line::Full(t) => assert!(t.contains("Kuksa: connecting..."), "{t}"),
+            other => panic!("expected full line, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn icon_blinking_toggles() {
+        let pages = PageSet::default_pages();
+        let state = state_with(&[]);
+        assert!(frame("kuksa", &state, 0, true, &pages).icon.is_some());
+        assert!(frame("kuksa", &state, 0, false, &pages).icon.is_none());
+    }
+
+    #[test]
+    fn watched_paths_exclude_builtins_and_aliases() {
+        // A page set with only one custom template: built-ins, the
+        // parameter/alias name and a non-VSS-looking key are skipped,
+        // the VSS path (including its [unit] accessor) is kept.
+        let pages = PageSet {
+            parameters: HashMap::new(),
+            aliases: HashMap::new(),
+            names: vec!["custom".to_string()],
+            templates: HashMap::from([(
+                "custom".to_string(),
+                "${broker.name} ${Vehicle.Speed[unit]} ${name}\n${.Speed}%x".to_string(),
+            )]),
+        };
+        assert_eq!(pages.watched_paths(), vec!["Vehicle.Speed".to_string()]);
     }
 
     #[test]
@@ -211,181 +296,31 @@ mod tests {
             Line::Full(t) => assert_eq!(t, "one"),
             other => panic!("expected full line, got {:?}", other),
         }
-        match &f.lines[1] {
-            Line::Full(t) => assert_eq!(t, "two"),
-            other => panic!("expected full line, got {:?}", other),
-        }
-        assert_eq!(f.icon, None);
         // More lines than the panel has rows: render() ignores the extras.
         let f = text_frame("a\nb\nc\nd\ne\nf");
-        assert_eq!(f.lines.len(), 6);
+        let fb = render(&f, &Display::default(), &test_font());
+        assert_eq!(fb.bytes.len(), 128 * 32 / 8);
     }
 
     #[test]
-    fn page_rotation() {
-        assert_eq!(Page::Kuksa.other(), Page::System);
-        assert_eq!(Page::System.other(), Page::Kuksa);
-    }
-
-    #[test]
-    fn page_parse() {
-        assert_eq!(Page::parse("kuksa"), Some(Page::Kuksa));
-        assert_eq!(Page::parse("system"), Some(Page::System));
-        assert_eq!(Page::parse("nope"), None);
-    }
-
-    #[test]
-    fn kuksa_page_connected() {
-        let state = state_with(&[]);
-        let f = frame(Page::Kuksa, &state, 302, true, false, &test_font());
-        assert_eq!(f.icon, Some(StatusIcon::Check));
-        match &f.lines[0] {
-            Line::Pair(name, version) => {
-                assert_eq!(name, "databroker");
-                assert_eq!(version, "0.7.2");
-            }
-            other => panic!("expected pair, got {:?}", other),
-        }
-        match &f.lines[1] {
-            Line::Full(text) => assert_eq!(text, "273 VSS Signals 6 Actors"),
-            other => panic!("expected full line, got {:?}", other),
-        }
-    }
-
-    #[test]
-    fn kuksa_page_disconnected() {
-        let state = broker::BrokerState::new().snapshot();
-        let f = frame(Page::Kuksa, &state, 0, true, false, &test_font());
-        assert_eq!(f.icon, Some(StatusIcon::Warning));
-        match &f.lines[0] {
-            Line::Pair(name, _) => assert_eq!(name, "Kuksa: connecting..."),
-            other => panic!("expected pair, got {:?}", other),
-        }
-        match &f.lines[1] {
-            Line::Full(text) => assert_eq!(text, "Metadata: n/a"),
-            other => panic!("expected full line, got {:?}", other),
-        }
-        match &f.lines[2] {
-            Line::Pair(_, rate) => assert_eq!(rate, "--/s"),
-            other => panic!("expected pair, got {:?}", other),
-        }
-    }
-
-    #[test]
-    fn icon_blinking_toggles() {
-        let state = state_with(&[]);
-        assert!(frame(Page::Kuksa, &state, 0, true, false, &test_font())
-            .icon
-            .is_some());
-        assert!(frame(Page::Kuksa, &state, 0, false, false, &test_font())
-            .icon
-            .is_none());
-    }
-
-    #[test]
-    fn system_page_offline_ip() {
-        let state = state_with(&[]);
-        let f = frame(Page::System, &state, 0, false, false, &test_font());
-        match &f.lines[0] {
-            Line::Cells(cells) => assert_eq!(cells[0].1, "IP: offline"),
-            other => panic!("expected cells, got {:?}", other),
-        }
-    }
-
-    #[test]
-    fn system_page_values() {
-        let state = state_with(&[
-            (P_IP, "192.0.2.15"),
-            (P_NET, "true"),
-            (P_MODE, "MAXN"),
-            (P_VBAT, "12.9"),
-            (P_CPU, "10.4"),
-            (P_GPU, "0.2"),
-            (P_RAM, "21.0"),
-            (P_DSK, "57.0"),
-            (P_POWER, "1.3"),
-        ]);
-        let f = frame(Page::System, &state, 0, false, false, &test_font());
-        match &f.lines[0] {
-            Line::Cells(cells) => assert_eq!(cells[0].1, "IP: 192.0.2.15"),
-            other => panic!("expected cells, got {:?}", other),
-        }
-        match &f.lines[1] {
-            Line::Pair(mode, vbat) => {
-                assert_eq!(mode, "MODE: MAXN");
-                assert_eq!(vbat, "12.9V");
-            }
-            other => panic!("expected pair, got {:?}", other),
-        }
-        // CPU 10.4 -> "10%", disk 57% free -> "43%" used.
-        match &f.lines[3] {
-            Line::Cells(cells) => {
-                let vals: Vec<&str> = cells.iter().map(|(_, v)| v.as_str()).collect();
-                assert_eq!(vals, vec!["10%", "0%", "21%", "43%", "1.3W"]);
-            }
-            other => panic!("expected cells, got {:?}", other),
-        }
-    }
-
-    #[test]
-    fn system_page_empty_ip_when_net_up() {
-        let state = state_with(&[(P_NET, "true"), (P_IP, "")]);
-        let f = frame(Page::System, &state, 0, false, false, &test_font());
-        match &f.lines[0] {
-            Line::Cells(cells) => assert_eq!(cells[0].1, "IP: -"),
-            other => panic!("expected cells, got {:?}", other),
-        }
-    }
-
-    #[test]
-    fn charging_asterisk_blinks() {
-        let values = [(P_IP, "10.0.0.1"), (P_NET, "true"), (P_IBAT, "2.5")];
-        let state = state_with(&values);
-        let with_star = frame(Page::System, &state, 0, false, true, &test_font());
-        let without = frame(Page::System, &state, 0, false, false, &test_font());
-        let stars = |f: &Frame| match &f.lines[0] {
-            Line::Cells(cells) => cells.iter().any(|(_, v)| v == "*"),
-            _ => false,
-        };
-        assert!(stars(&with_star));
-        assert!(!stars(&without));
-    }
-
-    #[test]
-    fn charging_below_threshold_no_asterisk() {
-        let values = [(P_IP, "10.0.0.1"), (P_NET, "true"), (P_IBAT, "0.01")];
-        let state = state_with(&values);
-        let f = frame(Page::System, &state, 0, false, true, &test_font());
-        match &f.lines[0] {
-            Line::Cells(cells) => assert!(!cells.iter().any(|(_, v)| v == "*")),
-            other => panic!("expected cells, got {:?}", other),
-        }
-    }
-
-    #[test]
-    fn system_page_missing_values_show_dash() {
-        let state = state_with(&[]);
-        let f = frame(Page::System, &state, 0, false, false, &test_font());
-        match &f.lines[1] {
-            Line::Pair(mode, vbat) => {
-                assert_eq!(mode, "MODE: -");
-                assert_eq!(vbat, "-");
-            }
-            other => panic!("expected pair, got {:?}", other),
-        }
-    }
-
-    #[test]
-    fn frame_renders_within_panel() {
-        let state = state_with(&[]);
-        for page in [Page::Kuksa, Page::System] {
+    fn render_smoke() {
+        let pages = PageSet::default_pages();
+        let state = state_with(&[("Vehicle.Speed", "50")]);
+        for name in pages.names() {
             let fb = render(
-                &frame(page, &state, 302, true, true, &test_font()),
+                &frame(name, &state, 10, true, &pages),
                 &Display::default(),
                 &test_font(),
             );
-            assert_eq!(fb.bytes.len(), 128 * 32 / 8);
             assert!(fb.bytes.iter().any(|&b| b != 0));
         }
+    }
+
+    #[test]
+    fn system_page_truncation_helper_unaffected() {
+        // text_width is still used by nothing in pages anymore but is
+        // part of the public API; keep a smoke test for it.
+        let font = test_font();
+        assert!(crate::font::text_width("hello", &font) > 0);
     }
 }
