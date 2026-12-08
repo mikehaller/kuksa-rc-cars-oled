@@ -10,6 +10,7 @@
 //! cut.  An optional status icon (check mark / warning triangle) blinks
 //! in the top-right corner.
 
+use gif::{Encoder as GifEncoder, Frame as GifFrame, Repeat as GifRepeat};
 use png::{ColorType, Encoder};
 
 use crate::font::{self, Font};
@@ -180,18 +181,30 @@ impl Framebuffer {
 
     /// 8-bit grayscale PNG encoding — for viewers and editors that do
     /// not understand the raw PPM format.
-    pub fn to_png(&self) -> Vec<u8> {
+    /// Per-pixel ink values (0 = off, 1 = on) in row-major order.
+    fn ink_values(&self) -> Vec<u8> {
         let mut pixels = vec![0u8; self.width * self.height];
         for y in 0..self.height {
             for x in 0..self.width {
                 let idx = (y / 8) * self.width + x;
                 pixels[y * self.width + x] = if self.bytes[idx] >> (y % 8) & 1 == 1 {
-                    255
+                    1
                 } else {
                     0
                 };
             }
         }
+        pixels
+    }
+
+    /// GIF palette indices: lit pixels become 1 (white), unlit ones 0
+    /// (black) — the OLED's white-on-black look.
+    pub fn to_gif_indices(&self) -> Vec<u8> {
+        self.ink_values()
+    }
+
+    pub fn to_png(&self) -> Vec<u8> {
+        let pixels: Vec<u8> = self.ink_values().into_iter().map(|v| v * 255).collect();
         let mut out = Vec::new();
         {
             let mut encoder = Encoder::new(&mut out, self.width as u32, self.height as u32);
@@ -208,18 +221,35 @@ impl Framebuffer {
     /// the PPM output is row-major.
     pub fn to_ppm(&self) -> Vec<u8> {
         let mut out = format!("P5\n{} {}\n255\n", self.width, self.height).into_bytes();
-        for y in 0..self.height {
-            for x in 0..self.width {
-                let idx = (y / 8) * self.width + x;
-                out.push(if self.bytes[idx] >> (y % 8) & 1 == 1 {
-                    255
-                } else {
-                    0
-                });
-            }
-        }
+        out.extend(self.ink_values().into_iter().map(|v| v * 255));
         out
     }
+}
+
+/// Encode frames as an animated GIF: a two-colour global palette
+/// (index 0 black, index 1 white, matching the OLED look),
+/// `delay_cs` tenths of a second per frame, looping forever.
+pub fn to_gif(frames: &[Framebuffer], delay_cs: u16) -> Result<Vec<u8>, String> {
+    let first = frames.first().ok_or("no frames to encode")?;
+    let (w, h) = (first.width as u16, first.height as u16);
+    let palette = [0u8, 0, 0, 255, 255, 255];
+    let mut out = Vec::new();
+    {
+        let mut enc = GifEncoder::new(&mut out, w, h, &palette).map_err(|e| e.to_string())?;
+        enc.set_repeat(GifRepeat::Infinite)
+            .map_err(|e| e.to_string())?;
+        for fb in frames {
+            let frame = GifFrame {
+                delay: delay_cs,
+                width: w,
+                height: h,
+                buffer: fb.to_gif_indices().into(),
+                ..Default::default()
+            };
+            enc.write_frame(&frame).map_err(|e| e.to_string())?;
+        }
+    }
+    Ok(out)
 }
 
 /// Truncate `text` from the end (adding "..") so it fits `max_w` pixels.
@@ -402,6 +432,35 @@ mod tests {
             for x in 0..128 {
                 let expect = fb.bytes[(y / 8) * 128 + x] >> (y % 8) & 1;
                 assert_eq!(buf[y * 128 + x] != 0, expect == 1);
+            }
+        }
+    }
+
+    #[test]
+    fn gif_roundtrip() {
+        // Two frames with different content so the animation is real.
+        let fb1 = render(&sample(), &Display::default(), &test_font());
+        let mut fb2 = fb1.clone();
+        fb2.set_pixel(0, 0);
+        let data = to_gif(&[fb1.clone(), fb2.clone()], 10).expect("encode gif");
+        assert!(data.starts_with(b"GIF89a"), "GIF magic");
+
+        // Decode again and compare every pixel.
+        let mut dec = gif::Decoder::new(std::io::Cursor::new(&data)).expect("gif info");
+        assert_eq!(dec.width() as usize, fb1.width);
+        assert_eq!(dec.height() as usize, fb1.height);
+        let mut decoded: Vec<(u16, Vec<u8>)> = Vec::new();
+        while let Some(frame) = dec.read_next_frame().expect("frame") {
+            decoded.push((frame.delay, frame.buffer.to_vec()));
+        }
+        assert_eq!(decoded.len(), 2);
+        for ((delay, buffer), expect) in decoded.iter().zip([fb1, fb2]) {
+            assert_eq!(*delay, 10);
+            for y in 0..expect.height {
+                for x in 0..expect.width {
+                    let lit = expect.bytes[(y / 8) * expect.width + x] >> (y % 8) & 1 == 1;
+                    assert_eq!(buffer[y * expect.width + x] == 1, lit);
+                }
             }
         }
     }

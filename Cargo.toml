@@ -33,6 +33,7 @@ serde_yaml_ng = "0.10.0"
 fontdue = "0.9.5"
 png = "0.17"
 kuksa-rust-sdk = "0.2.2"
+gif = "0.14.2"
 
 # Test-only: the mock VAL server in broker.rs needs tonic's router.
 # Dev-dependencies are not linked into the shipped binary.

@@ -22,8 +22,9 @@
 //!
 //! Exit: SIGINT/SIGTERM clears the panel before quitting (`serve`).
 
+use std::cell::RefCell;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
@@ -33,7 +34,7 @@ use kuksa_oled_display::font::{self, Font};
 use kuksa_oled_display::i2c::I2cBus;
 use kuksa_oled_display::oled_ssd1306::Ssd1306;
 use kuksa_oled_display::pages::{self, PageSet};
-use kuksa_oled_display::render::{render, Display, Framebuffer};
+use kuksa_oled_display::render::{self, render, Display, Framebuffer};
 
 static STOP: AtomicBool = AtomicBool::new(false);
 
@@ -90,6 +91,9 @@ enum Renderer {
     Oled,
     /// Print frames as ASCII art to stdout (no hardware needed).
     Console,
+    /// Record frames in memory and write them as an animated GIF
+    /// (`--outfile`) — for visual inspection without hardware.
+    Gif,
 }
 
 impl Renderer {
@@ -97,7 +101,16 @@ impl Renderer {
         match name {
             "oled" => Some(Renderer::Oled),
             "console" => Some(Renderer::Console),
+            "gif" => Some(Renderer::Gif),
             _ => None,
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Renderer::Oled => "oled",
+            Renderer::Console => "console",
+            Renderer::Gif => "gif",
         }
     }
 }
@@ -199,7 +212,7 @@ fn resolve(raw: &RawCli, cfg: &config::Config) -> Result<Cli, String> {
         renderer: match raw.renderer.as_deref().or(cfg.renderer.as_deref()) {
             None => Renderer::Oled,
             Some(name) => Renderer::parse(name)
-                .ok_or_else(|| format!("renderer '{}' is not 'oled' or 'console'", name))?,
+                .ok_or_else(|| format!("renderer '{}' is not 'oled', 'console' or 'gif'", name))?,
         },
     };
     // Font selection: a built-in name and a file are mutually exclusive,
@@ -225,11 +238,31 @@ fn resolve(raw: &RawCli, cfg: &config::Config) -> Result<Cli, String> {
             return Err("'dump' requires --outfile <file>".to_string())
         }
         Command::Dump | Command::Clear | Command::Check | Command::Signals
-            if cli.renderer == Renderer::Console =>
+            if cli.renderer != Renderer::Oled =>
         {
-            return Err("--renderer console is only valid for 'serve' or 'once'".to_string())
+            return Err(format!(
+                "--renderer {} is only valid for 'serve' or 'once'",
+                cli.renderer.name()
+            ))
+        }
+        Command::Once | Command::Serve
+            if cli.renderer == Renderer::Gif && cli.outfile.is_none() =>
+        {
+            return Err("'--renderer gif' requires --outfile <file>".to_string())
         }
         _ => {}
+    }
+    // --outfile is the dump image target, or the GIF target for
+    // serve/once with the gif renderer — nothing else may set it.
+    let outfile_ok = matches!(
+        (cli.command, cli.renderer),
+        (Command::Dump, _) | (Command::Once | Command::Serve, Renderer::Gif)
+    );
+    if cli.outfile.is_some() && !outfile_ok {
+        return Err(
+            "--outfile is valid for 'dump', or for 'serve'/'once' with '--renderer gif'"
+                .to_string(),
+        );
     }
     Ok(cli)
 }
@@ -386,9 +419,8 @@ fn parse(argv: &[String]) -> Result<ParseResult, String> {
                     .filter(|v| *v > 0.0)
             }
             "--outfile" => {
-                if cli.command != Command::Dump {
-                    return Err("--outfile is only valid for 'dump'".to_string());
-                }
+                // Validity depends on the command *and* the renderer,
+                // so it is checked in resolve().
                 cli.outfile = next("--outfile", &mut fail);
             }
             "--renderer" => cli.renderer = next("--renderer", &mut fail),
@@ -432,7 +464,9 @@ fn print_help() {
          \x20                        pin one page, once: required\n\
          \x20 --text LINES         (once) render these text lines, '\\n' separates\n\
          \x20 --outfile FILE       (dump) output image file (.ppm or\n\
-         \x20                        .png by extension)\n\
+         \x20                        .png by extension); with\n\
+         \x20                        '--renderer gif' the GIF target\n\
+         \x20                        (serve/once)\n\
          \x20 --font-name NAME      built-in font compiled into the binary:\n\
          \x20                        'dejavu-sans' (default), 'tom-thumb',\n\
          \x20                        'tom-thumb-monospace' or 'spleen-5x8'\n\
@@ -441,8 +475,9 @@ fn print_help() {
          \x20 --font-size PX         font size in pixels: the tallest ASCII\n\
          \x20                        glyph's ink is scaled to this height\n\
          \x20                        (default 7.0)\n\
-         \x20 --renderer NAME      frame output: 'oled' (default) or\n\
-         \x20                        'console' (ASCII art on stdout;\n\
+         \x20 --renderer NAME      frame output: 'oled' (default),\n\
+         \x20                        'console' (ASCII art on stdout) or\n\
+         \x20                        'gif' (animated GIF to --outfile;\n\
          \x20                        serve/once only)\n\
          \x20 --interval SECS      (serve) refresh interval (default 1.0)\n\
          \x20 --page-secs SECS     (serve) page rotation period (default 5.0, 0 = off)\n\
@@ -588,6 +623,53 @@ impl Panel for ConsolePanel {
     }
 }
 
+/// Panel that records frames in memory and writes them as an animated
+/// GIF when rendering stops — for visual inspection without hardware.
+struct GifPanel {
+    path: PathBuf,
+    frames: RefCell<Vec<Framebuffer>>,
+    /// Per-frame delay in units of 10 ms.
+    delay_cs: u16,
+    /// Upper bound so a long `serve` run cannot exhaust memory.
+    max_frames: usize,
+}
+
+impl GifPanel {
+    fn new(path: PathBuf, delay_cs: u16) -> Self {
+        Self {
+            path,
+            frames: RefCell::new(Vec::new()),
+            delay_cs,
+            max_frames: 1000,
+        }
+    }
+
+    /// Encode the recorded frames and write the GIF file.
+    fn write(&self) {
+        let frames = self.frames.borrow();
+        match render::to_gif(&frames, self.delay_cs) {
+            Ok(data) => match std::fs::write(&self.path, data) {
+                Ok(()) => eprintln!("wrote {} ({} frames)", self.path.display(), frames.len()),
+                Err(e) => eprintln!("cannot write {}: {}", self.path.display(), e),
+            },
+            Err(e) => eprintln!("GIF encoding failed: {}", e),
+        }
+    }
+}
+
+impl Panel for GifPanel {
+    fn write_frame(&self, frame: &Framebuffer) -> io::Result<()> {
+        let mut frames = self.frames.borrow_mut();
+        if frames.len() < self.max_frames {
+            frames.push(frame.clone());
+        }
+        Ok(())
+    }
+    fn clear(&self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
 /// `serve`: render pages on the OLED until SIGINT/SIGTERM.
 fn cmd_serve(cli: &Cli) {
     install_signal_handlers();
@@ -606,6 +688,12 @@ fn cmd_serve(cli: &Cli) {
     };
     match cli.renderer {
         Renderer::Console => render_loop(&state, &ConsolePanel, &ctx, &STOP),
+        Renderer::Gif => {
+            let path = PathBuf::from(cli.outfile.clone().expect("validated by resolve"));
+            let panel = GifPanel::new(path, (cli.interval * 100.0) as u16);
+            render_loop(&state, &panel, &ctx, &STOP);
+            panel.write();
+        }
         Renderer::Oled => {
             let panel = open_panel(cli);
             render_loop(&state, &panel, &ctx, &STOP);
@@ -735,6 +823,15 @@ fn cmd_once(cli: &Cli) {
         }
     };
     let framebuffer = render(&frame, &display(cli), &font);
+    if cli.renderer == Renderer::Gif {
+        let path = PathBuf::from(cli.outfile.clone().expect("validated by resolve"));
+        let data = render::to_gif(&[framebuffer], 10)
+            .unwrap_or_else(|e| panic!("GIF encoding failed: {}", e));
+        std::fs::write(&path, data)
+            .unwrap_or_else(|e| panic!("cannot write {}: {}", path.display(), e));
+        eprintln!("wrote {} (1 frame)", path.display());
+        return;
+    }
     if cli.renderer == Renderer::Console {
         // The ASCII art goes to stdout; the source text lines go to
         // stderr so scripts can assert on the rendered content.
@@ -1025,12 +1122,7 @@ mod tests {
             "2".to_string()
         ])
         .is_err());
-        assert!(parse(&[
-            "signals".to_string(),
-            "--outfile".to_string(),
-            "x".to_string()
-        ])
-        .is_err());
+        assert!(resolved_err(&["signals", "--outfile", "x"]));
     }
 
     #[test]
@@ -1049,6 +1141,38 @@ mod tests {
         ]));
         // unknown renderer names are rejected
         assert!(resolved_err(&["serve", "--renderer", "vga"]));
+    }
+
+    #[test]
+    fn renderer_gif_validation() {
+        // gif needs --outfile, for serve and once alike
+        let a = resolved(&[
+            "once",
+            "--text",
+            "hi",
+            "--renderer",
+            "gif",
+            "--outfile",
+            "x.gif",
+        ]);
+        assert_eq!(a.renderer, Renderer::Gif);
+        assert!(
+            resolved(&["serve", "--renderer", "gif", "--outfile", "x.gif"]).renderer
+                == Renderer::Gif
+        );
+        assert!(resolved_err(&["once", "--text", "hi", "--renderer", "gif"]));
+        assert!(resolved_err(&["serve", "--renderer", "gif"]));
+        // gif is rejected where no render loop runs
+        assert!(resolved_err(&[
+            "dump",
+            "--outfile",
+            "x.gif",
+            "--renderer",
+            "gif"
+        ]));
+        // --outfile is invalid outside dump / gif
+        assert!(resolved_err(&["serve", "--outfile", "x"]));
+        assert!(resolved_err(&["clear", "--outfile", "x"]));
     }
 
     #[test]

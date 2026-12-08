@@ -41,7 +41,7 @@ pub struct Config {
     pub serve: ServeConfig,
     /// Page to render ('kuksa' or 'system').
     pub page: Option<String>,
-    /// Frame output target: 'oled' (default) or 'console'.
+    /// Frame output target: 'oled' (default), 'console' or 'gif'.
     pub renderer: Option<String>,
 }
 
