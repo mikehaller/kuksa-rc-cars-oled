@@ -159,7 +159,9 @@ impl Framebuffer {
     }
 
     /// ASCII art rendering, one character per pixel — for console
-    /// debugging on machines without I2C/OLED hardware.
+    /// debugging on machines without I2C/OLED hardware.  Lit pixels
+    /// render as `#`, unlit ones as spaces (like a dark display), so
+    /// the text stays readable.
     pub fn to_ascii(&self) -> String {
         let mut out = String::with_capacity((self.width * self.height + self.height) * 2);
         for y in 0..self.height {
@@ -168,7 +170,7 @@ impl Framebuffer {
                 out.push(if self.bytes[idx] >> (y % 8) & 1 == 1 {
                     '#'
                 } else {
-                    '.'
+                    ' '
                 });
             }
             out.push('\n');
@@ -412,6 +414,7 @@ mod tests {
         assert_eq!(lines.len(), 32);
         assert!(lines.iter().all(|l| l.len() == 128));
         assert!(art.contains('#'), "ink must show up in ASCII art");
+        assert!(!art.contains('.'), "unlit pixels must be spaces, not dots");
     }
 
     #[test]
