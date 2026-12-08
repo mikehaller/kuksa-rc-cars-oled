@@ -75,16 +75,20 @@ impl Default for OledConfig {
 #[derive(Debug, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct FontConfig {
-    /// Path to a TTF font file.  `None` uses the bundled DejaVu Sans.
-    pub path: Option<String>,
-    /// Font size in pixels (em).
+    /// Built-in font name (see `--font-name`).  `None` uses the
+    /// compiled-in default (dejavu-sans).
+    pub name: Option<String>,
+    /// Path to a TTF font file.  Cannot be combined with `name`.
+    pub file: Option<String>,
+    /// Font size in pixels: the ink height of the tallest ASCII glyph.
     pub size: f32,
 }
 
 impl Default for FontConfig {
     fn default() -> Self {
         Self {
-            path: None,
+            name: None,
+            file: None,
             size: crate::font::DEFAULT_FONT_SIZE,
         }
     }
@@ -203,8 +207,13 @@ page: system
     #[test]
     fn font_config_defaults_and_override() {
         let c: Config = serde_yaml_ng::from_str("font:\n  size: 12.0\n").unwrap();
-        assert_eq!(c.font.path, None);
+        assert_eq!(c.font.name, None);
+        assert_eq!(c.font.file, None);
         assert_eq!(c.font.size, 12.0);
+        let c: Config =
+            serde_yaml_ng::from_str("font:\n  name: spleen-5x8\n  size: 9.0\n").unwrap();
+        assert_eq!(c.font.name.as_deref(), Some("spleen-5x8"));
+        assert_eq!(c.font.size, 9.0);
         assert_eq!(Config::default().font.size, crate::font::DEFAULT_FONT_SIZE);
     }
 

@@ -29,7 +29,7 @@ use std::time::{Duration, Instant};
 
 use kuksa_oled_display::broker::{self, BrokerState};
 use kuksa_oled_display::config;
-use kuksa_oled_display::font::Font;
+use kuksa_oled_display::font::{self, Font};
 use kuksa_oled_display::i2c::I2cBus;
 use kuksa_oled_display::oled_ssd1306::Ssd1306;
 use kuksa_oled_display::pages::{self, PageSet};
@@ -123,9 +123,11 @@ struct RawCli {
     text: Option<String>,
     /// `dump` only: output image file.
     outfile: Option<String>,
-    /// Font file (default: bundled DejaVu Sans).
-    font: Option<String>,
-    /// Font size in pixels (em).
+    /// Built-in font name (compiled into the binary).
+    font_name: Option<String>,
+    /// TTF font file to load at runtime.
+    font_file: Option<String>,
+    /// Font size in pixels (tallest ASCII glyph ink height).
     font_size: Option<f32>,
     /// Frame output target: 'oled' (default) or 'console'.
     renderer: Option<String>,
@@ -153,9 +155,11 @@ struct Cli {
     text: Option<String>,
     /// `dump` only: output image file.
     outfile: Option<String>,
-    /// Font file (None: bundled DejaVu Sans).
-    font_path: Option<String>,
-    /// Font size in pixels (em).
+    /// Built-in font name (None: compiled-in default).
+    font_name: Option<String>,
+    /// TTF font file to load at runtime.
+    font_file: Option<String>,
+    /// Font size in pixels (tallest ASCII glyph ink height).
     font_size: f32,
     /// Frame output target.
     renderer: Renderer,
@@ -189,7 +193,8 @@ fn resolve(raw: &RawCli, cfg: &config::Config) -> Result<Cli, String> {
         page: raw.page.clone().or(cfg.page.clone()),
         text: raw.text.clone(),
         outfile: raw.outfile.clone(),
-        font_path: raw.font.clone().or(cfg.font.path.clone()),
+        font_name: raw.font_name.clone().or(cfg.font.name.clone()),
+        font_file: raw.font_file.clone().or(cfg.font.file.clone()),
         font_size: raw.font_size.unwrap_or(cfg.font.size),
         renderer: match raw.renderer.as_deref().or(cfg.renderer.as_deref()) {
             None => Renderer::Oled,
@@ -197,6 +202,20 @@ fn resolve(raw: &RawCli, cfg: &config::Config) -> Result<Cli, String> {
                 .ok_or_else(|| format!("renderer '{}' is not 'oled' or 'console'", name))?,
         },
     };
+    // Font selection: a built-in name and a file are mutually exclusive,
+    // and a built-in name must actually exist.
+    if cli.font_name.is_some() && cli.font_file.is_some() {
+        return Err("'font-name' and 'font-file' are mutually exclusive".to_string());
+    }
+    if let Some(name) = cli.font_name.as_deref() {
+        if !font::is_built_in(name) {
+            return Err(format!(
+                "unknown built-in font '{}' (available: {})",
+                name,
+                font::built_in_names().join(", ")
+            ));
+        }
+    }
     // Command-specific requirements.
     match cli.command {
         Command::Once if cli.page.is_none() && cli.text.is_none() => {
@@ -260,7 +279,8 @@ fn parse(argv: &[String]) -> Result<ParseResult, String> {
                     | "--oled-addr"
                     | "--oled-width"
                     | "--oled-height"
-                    | "--font"
+                    | "--font-name"
+                    | "--font-file"
                     | "--font-size"
                     | "--interval"
                     | "--page-secs"
@@ -303,7 +323,8 @@ fn parse(argv: &[String]) -> Result<ParseResult, String> {
         page: None,
         text: None,
         outfile: None,
-        font: None,
+        font_name: None,
+        font_file: None,
         font_size: None,
         renderer: None,
     };
@@ -357,7 +378,8 @@ fn parse(argv: &[String]) -> Result<ParseResult, String> {
             }
             "--page" => cli.page = next("--page", &mut fail),
             "--text" => cli.text = next("--text", &mut fail),
-            "--font" => cli.font = next("--font", &mut fail),
+            "--font-name" => cli.font_name = next("--font-name", &mut fail),
+            "--font-file" => cli.font_file = next("--font-file", &mut fail),
             "--font-size" => {
                 cli.font_size = next("--font-size", &mut fail)
                     .and_then(|v| v.parse().ok())
@@ -411,8 +433,14 @@ fn print_help() {
          \x20 --text LINES         (once) render these text lines, '\\n' separates\n\
          \x20 --outfile FILE       (dump) output image file (.ppm or\n\
          \x20                        .png by extension)\n\
-         \x20 --font FILE          TTF font file (default: bundled DejaVu Sans)\n\
-         \x20 --font-size PX       font size in pixels (default 7.0)\n\
+         \x20 --font-name NAME      built-in font compiled into the binary:\n\
+         \x20                        'dejavu-sans' (default), 'tom-thumb',\n\
+         \x20                        'tom-thumb-monospace' or 'spleen-5x8'\n\
+         \x20 --font-file PATH       TTF font file loaded at runtime (cannot\n\
+         \x20                        be combined with --font-name)\n\
+         \x20 --font-size PX         font size in pixels: the tallest ASCII\n\
+         \x20                        glyph's ink is scaled to this height\n\
+         \x20                        (default 7.0)\n\
          \x20 --renderer NAME      frame output: 'oled' (default) or\n\
          \x20                        'console' (ASCII art on stdout;\n\
          \x20                        serve/once only)\n\
@@ -532,12 +560,15 @@ fn broker_snapshot(state: &BrokerState) -> (broker::State, u64) {
     (second, rate)
 }
 
-/// Load the configured font (bundled default or a file from CLI/config).
+/// Load the configured font: a runtime TTF file, a built-in font by
+/// name, or the compiled-in default.
 fn load_font(cli: &Cli) -> Font {
     let size = cli.font_size;
-    let font = match &cli.font_path {
-        Some(path) => Font::from_path(Path::new(path), size),
-        None => Font::from_bytes(kuksa_oled_display::font::DEFAULT_FONT_BYTES, size),
+    let font = match (&cli.font_name, &cli.font_file) {
+        (Some(name), None) => font::built_in_font(name, size),
+        (None, Some(path)) => Font::from_path(Path::new(path), size),
+        (None, None) => font::built_in_font(font::DEFAULT_FONT_NAME, size),
+        (Some(_), Some(_)) => unreachable!("mutually exclusive, validated in resolve"),
     };
     font.unwrap_or_else(|e| panic!("cannot load font: {}", e))
 }
@@ -596,11 +627,12 @@ fn cmd_check(cli: &Cli) -> i32 {
     println!("  i2c bus:     {}", cli.bus);
     println!("  oled addr:   0x{:02x}", cli.oled_addr);
     println!("  panel:       {}x{}", cli.oled_width, cli.oled_height);
-    println!(
-        "  font:        {} ({:.1}px)",
-        cli.font_path.as_deref().unwrap_or("bundled DejaVu Sans"),
-        cli.font_size
-    );
+    let font_desc = match (&cli.font_name, &cli.font_file) {
+        (Some(name), _) => format!("built-in '{name}'"),
+        (None, Some(path)) => path.clone(),
+        (None, None) => format!("built-in '{}' (default)", font::DEFAULT_FONT_NAME),
+    };
+    println!("  font:        {} ({:.1}px)", font_desc, cli.font_size);
     println!("  interval:    {:.1}s", cli.interval);
     println!("  page secs:   {:.1}", cli.page_secs);
 

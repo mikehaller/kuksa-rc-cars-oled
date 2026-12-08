@@ -69,8 +69,15 @@ triangle when the connection is down.
 | `--oled-addr <0xaddr>` | `0x3C` | SSD1306 I²C address. |
 | `--oled-width <n>` | `128` | Panel width in pixels. |
 | `--oled-height <n>` | `32` | Panel height in pixels (multiple of 8). |
-| `--font <file>` | bundled | TTF font file (any TrueType font). |
-| `--font-size <px>` | `7.0` | Font size in pixels (em). |
+| `--font-name <name>` | `dejavu-sans` | Built-in font (compiled in). |
+| `--font-file <path>` | — | TTF font file loaded at runtime. |
+| `--font-size <px>` | `7.0` | Font height in pixels (tallest glyph ink). |
+
+Built-in fonts: `dejavu-sans` (default), `tom-thumb`,
+`tom-thumb-monospace` and `spleen-5x8` — all compiled into the binary,
+so no font file is needed on the target.  `--font-name` and
+`--font-file` are mutually exclusive.  `--font-size` scales the font
+so the ink of the tallest ASCII glyph is exactly that many pixels.
 | `--renderer <name>` | `oled` | Output: `oled` or `console` (serve/once). |
 | `--page <name>` | — | Page to render: a `pages.yaml` name or a built-in one. |
 | `--text <lines>` | — | `once` only: render these text lines (`\n` separates). |
@@ -96,8 +103,9 @@ oled:
   width: 128
   height: 32
 font:
-  # path: /path/to/MyFont.ttf   # default: bundled DejaVu Sans
-  size: 7.0
+  # name: spleen-5x8            # built-in font (default: dejavu-sans)
+  # file: /path/to/MyFont.ttf   # runtime TTF (not combinable with name)
+  size: 7.0                     # tallest ASCII glyph ink height in px
 # renderer: console             # frame output: oled (default) or console
 serve:
   interval: 1.0

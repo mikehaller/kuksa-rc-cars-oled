@@ -65,10 +65,13 @@ The framebuffer is a 1-bpp byte buffer in SSD1306 page-major layout
 follows the configured panel geometry (`Display`).
 
 Text is rasterized at runtime with fontdue/ttf-parser from the
-configured TrueType font — the bundled DejaVu Sans (`assets/`) by
-default, any other TTF file via `--font` or the config file.  Glyphs
-are rasterized at the configured pixel size, so the font can be
-adjusted to the panel geometry without a build step.
+configured TrueType font.  Four fonts are compiled into the binary as
+generated Rust source by `build.rs` (DejaVu Sans, Tom Thumb, Tom
+Thumb Monospace and Spleen 5x8 from `assets/`), so the binary needs no
+font file on the target; any other TTF file can be loaded at runtime
+via `--font-file` or the config file.  `--font-size` is an ink height:
+the font is scaled so its tallest ASCII glyph measures exactly that
+many pixels, which keeps mixed fonts visually consistent.
 
 Line types:
 
@@ -93,6 +96,9 @@ other controller chips can be added as sibling drivers.
 
 ## Generated code
 
-None in this repository: the Kuksa VAL v2 gRPC types come from the
-official `kuksa-rust-sdk` crate, which compiles the upstream protos
-during its own build step (requires `protoc` there).
+`build.rs` generates `$OUT_DIR/built_in_fonts.rs`, which compiles the
+bundled `assets/*.ttf` files into `&'static [u8]` arrays plus a
+`BUILT_IN_FONTS` registry — that is how the fonts end up in the binary
+without any font file on the target.  The Kuksa VAL v2 gRPC types come
+from the official `kuksa-rust-sdk` crate, which compiles the upstream
+protos during its own build step (requires `protoc` there).

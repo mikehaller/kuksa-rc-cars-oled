@@ -57,9 +57,10 @@ anything failed.
 - **Text cut off with `..`** — the label does not fit the panel width;
   values are right-aligned and never truncated.  Use a smaller
   `--font-size` or a wider panel (`--oled-width`).
-- **Weird glyphs or missing characters** — `--font` must point to a
-  TrueType file; the bundled default is DejaVu Sans.  A font without
-  the needed glyphs substitutes a default glyph.
+- **Weird glyphs or missing characters** — `--font-file` must point to
+  a TrueType file, or pick another built-in font with `--font-name`;
+  the default is DejaVu Sans.  A font without the needed glyphs
+  substitutes a default glyph.
 
 ## Configuration and CLI
 
