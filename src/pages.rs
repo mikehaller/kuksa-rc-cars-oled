@@ -184,11 +184,15 @@ impl PageSet {
     }
 }
 
-/// Build a frame from static text lines (`once --text`).  Lines beyond
-/// the panel's row count are ignored at render time.
+/// Build a frame from static text lines (`once --text`).  Real newlines
+/// and the two-character escape `\n` separate lines; lines beyond the
+/// panel's row count are ignored at render time.
 pub fn text_frame(text: &str) -> Frame {
     Frame::new(
-        text.lines().map(|l| Line::Full(l.to_string())).collect(),
+        text.replace("\\n", "\n")
+            .lines()
+            .map(|l| Line::Full(l.to_string()))
+            .collect(),
         None,
     )
 }
@@ -296,6 +300,9 @@ mod tests {
             Line::Full(t) => assert_eq!(t, "one"),
             other => panic!("expected full line, got {:?}", other),
         }
+        // The two-character escape \n separates lines as well.
+        let f = text_frame("one\\ntwo");
+        assert_eq!(f.lines.len(), 2);
         // More lines than the panel has rows: render() ignores the extras.
         let f = text_frame("a\nb\nc\nd\ne\nf");
         let fb = render(&f, &Display::default(), &test_font());
