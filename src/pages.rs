@@ -9,9 +9,6 @@ use crate::render::{Frame, Line, StatusIcon};
 /// Default Kuksa Databroker endpoint.
 pub const DEFAULT_BROKER: &str = "http://127.0.0.1:55555";
 
-/// Static identity line (second row).
-pub const PROVIDER_LINE: &str = "signal-provider";
-
 /// VSS paths of the system page.
 pub const P_CPU: &str = "Vehicle.ControlUnit.Central.Health.Resources.Utilization.CPU";
 pub const P_GPU: &str = "Vehicle.ControlUnit.Central.Health.Resources.Utilization.GPU";
@@ -81,10 +78,6 @@ pub fn frame(
                     .clone()
                     .unwrap_or_else(|| "Kuksa: connecting...".to_string()),
                 state.server_version.clone().unwrap_or_default(),
-            ),
-            Line::Pair(
-                PROVIDER_LINE.to_string(),
-                state.provider_version.clone().unwrap_or_default(),
             ),
             if connected {
                 Line::Full(format!(
@@ -203,7 +196,6 @@ mod tests {
         let bs = broker::BrokerState::new();
         bs.set_connected(true);
         bs.set_server("databroker", "0.7.2");
-        bs.set_provider_version("0.1.0");
         bs.set_counts(273, 6);
         for (path, value) in values {
             bs.record_value(path, (*value).to_string());
@@ -254,7 +246,7 @@ mod tests {
             }
             other => panic!("expected pair, got {:?}", other),
         }
-        match &f.lines[2] {
+        match &f.lines[1] {
             Line::Full(text) => assert_eq!(text, "273 VSS Signals 6 Actors"),
             other => panic!("expected full line, got {:?}", other),
         }
@@ -269,11 +261,11 @@ mod tests {
             Line::Pair(name, _) => assert_eq!(name, "Kuksa: connecting..."),
             other => panic!("expected pair, got {:?}", other),
         }
-        match &f.lines[2] {
+        match &f.lines[1] {
             Line::Full(text) => assert_eq!(text, "Metadata: n/a"),
             other => panic!("expected full line, got {:?}", other),
         }
-        match &f.lines[3] {
+        match &f.lines[2] {
             Line::Pair(_, rate) => assert_eq!(rate, "--/s"),
             other => panic!("expected pair, got {:?}", other),
         }

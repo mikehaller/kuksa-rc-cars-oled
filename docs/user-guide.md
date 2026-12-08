@@ -39,7 +39,6 @@ starts rendering. Two pages rotate every 5 seconds:
 
 ```text
 databroker                       0.7.2   Databroker name/version
-signal-provider                  0.1.0   signal provider version
 273 VSS Signals 6 Actors                signal/actor counts
 VSS Updates                    302/s     observed update rate
 ```

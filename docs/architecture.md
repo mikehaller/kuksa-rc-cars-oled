@@ -39,8 +39,6 @@ shared `BrokerState` up to date:
   notifications, which yields the update rate as observed by this client.
   The initial value burst right after (re)connect is skipped so the rate
   reflects real updates.
-- `GetValue` — reads the signal-provider version once per connection;
-  the subscription stream keeps it fresh afterwards.
 
 The latest values of a fixed watch list (CPU/GPU/memory utilization,
 storage, power mode, battery voltage/current, network state) are kept for

@@ -8,8 +8,8 @@ The program connects to the Kuksa Databroker via the VAL v2 gRPC API,
 subscribes to the vehicle signals and renders two rotating status pages on
 the panel:
 
-- **Kuksa page** — Databroker name/version, signal-provider version, VSS
-  signal/actor counts and the observed update rate.
+- **Kuksa page** — Databroker name/version, VSS signal/actor counts
+  and the observed update rate.
 - **System page** — IP address, power mode, battery voltage, CPU/GPU/RAM/
   disk load and power draw.
 

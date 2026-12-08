@@ -32,12 +32,9 @@ pub mod proto {
 
 use proto::val_client::ValClient;
 use proto::{
-    signal_id, value, DataType, Datapoint, EntryType, GetServerInfoRequest, GetValueRequest,
-    ListMetadataRequest, SignalId, SubscribeRequest,
+    value, DataType, Datapoint, EntryType, GetServerInfoRequest, ListMetadataRequest,
+    SubscribeRequest,
 };
-
-/// VSS signal where the signal provider publishes its own version.
-const PROVIDER_VERSION_PATH: &str = "Vehicle.Constants.System.SignalProvider.Version";
 
 /// Signals whose latest value is kept for the system page.  All of them
 /// arrive through the existing subscription; the watch list keeps the
@@ -73,7 +70,6 @@ pub struct BrokerState {
 struct Inner {
     server_name: Mutex<Option<String>>,
     server_version: Mutex<Option<String>>,
-    provider_version: Mutex<Option<String>>,
     signals: AtomicUsize,
     actors: AtomicUsize,
     connected: AtomicBool,
@@ -87,7 +83,6 @@ struct Inner {
 pub struct State {
     pub server_name: Option<String>,
     pub server_version: Option<String>,
-    pub provider_version: Option<String>,
     pub signals: usize,
     pub actors: usize,
     pub connected: bool,
@@ -108,7 +103,6 @@ impl BrokerState {
             inner: Arc::new(Inner {
                 server_name: Mutex::new(None),
                 server_version: Mutex::new(None),
-                provider_version: Mutex::new(None),
                 signals: AtomicUsize::new(0),
                 actors: AtomicUsize::new(0),
                 connected: AtomicBool::new(false),
@@ -121,10 +115,6 @@ impl BrokerState {
     pub fn set_server(&self, name: &str, version: &str) {
         *self.inner.server_name.lock().unwrap() = Some(name.to_string());
         *self.inner.server_version.lock().unwrap() = Some(version.to_string());
-    }
-
-    pub fn set_provider_version(&self, version: &str) {
-        *self.inner.provider_version.lock().unwrap() = Some(version.to_string());
     }
 
     pub fn set_counts(&self, signals: usize, actors: usize) {
@@ -153,7 +143,6 @@ impl BrokerState {
         State {
             server_name: self.inner.server_name.lock().unwrap().clone(),
             server_version: self.inner.server_version.lock().unwrap().clone(),
-            provider_version: self.inner.provider_version.lock().unwrap().clone(),
             signals: self.inner.signals.load(Ordering::Relaxed),
             actors: self.inner.actors.load(Ordering::Relaxed),
             connected: self.inner.connected.load(Ordering::Relaxed),
@@ -214,14 +203,6 @@ async fn run_once(state: &BrokerState, endpoint: &str, token: Option<&str>) -> R
     state.set_counts(signals, actors);
     state.set_connected(true);
 
-    // Provider version: read once via Get (the subscription keeps it fresh
-    // if the provider republishes).
-    if paths.iter().any(|p| p == PROVIDER_VERSION_PATH) {
-        if let Ok(v) = fetch_signal_string(&mut client, PROVIDER_VERSION_PATH, token).await {
-            state.set_provider_version(&v);
-        }
-    }
-
     if paths.is_empty() {
         return Err("no signals in metadata catalog".into());
     }
@@ -243,13 +224,6 @@ async fn run_once(state: &BrokerState, endpoint: &str, token: Option<&str>) -> R
             msg = stream.message() => {
                 match msg {
                     Ok(Some(resp)) => {
-                        // Keep the provider version fresh even during the
-                        // initial burst (that response carries it too).
-                        if let Some(v) = resp.entries.get(PROVIDER_VERSION_PATH) {
-                            if let Some(s) = datapoint_string(v) {
-                                state.set_provider_version(&s);
-                            }
-                        }
                         // Record watch-list values (also during the initial
                         // burst — that is when static signals arrive).
                         for (path, dp) in &resp.entries {
@@ -344,33 +318,6 @@ async fn fetch_server_info(
     attach_token(&mut req, token);
     let info = client.get_server_info(req).await?.into_inner();
     Ok((info.name, info.version))
-}
-
-/// `GetValue` for one signal path → its string value (if any).
-async fn fetch_signal_string(
-    client: &mut ValClient<Channel>,
-    path: &str,
-    token: Option<&str>,
-) -> Result<String, BoxErr> {
-    let mut req = Request::new(GetValueRequest {
-        signal_id: Some(SignalId {
-            signal: Some(signal_id::Signal::Path(path.to_string())),
-        }),
-    });
-    attach_token(&mut req, token);
-    let resp = client.get_value(req).await?.into_inner();
-    match resp.data_point.and_then(|dp| datapoint_string(&dp)) {
-        Some(s) => Ok(s),
-        None => Err(format!("no string value for {}", path).into()),
-    }
-}
-
-/// String payload of a Datapoint, if present.
-fn datapoint_string(dp: &Datapoint) -> Option<String> {
-    match dp.value.as_ref().and_then(|v| v.typed_value.as_ref()) {
-        Some(value::TypedValue::String(s)) => Some(s.clone()),
-        _ => None,
-    }
 }
 
 /// Display string for any scalar datapoint (floats compact: "23" not
@@ -510,23 +457,9 @@ mod tests {
     }
 
     #[test]
-    fn datapoint_string_only_strings() {
-        assert_eq!(
-            datapoint_string(&dp(TypedValue::Int32(1))),
-            None,
-            "datapoint_string is for string payloads only"
-        );
-        assert_eq!(
-            datapoint_string(&dp(TypedValue::String("v".into()))).as_deref(),
-            Some("v")
-        );
-    }
-
-    #[test]
     fn state_snapshot_roundtrip() {
         let bs = BrokerState::new();
         bs.set_server("databroker", "0.7.2");
-        bs.set_provider_version("0.1.0");
         bs.set_counts(10, 2);
         bs.set_connected(true);
         bs.add_updates(5);
@@ -534,7 +467,6 @@ mod tests {
         let s = bs.snapshot();
         assert_eq!(s.server_name.as_deref(), Some("databroker"));
         assert_eq!(s.server_version.as_deref(), Some("0.7.2"));
-        assert_eq!(s.provider_version.as_deref(), Some("0.1.0"));
         assert_eq!((s.signals, s.actors), (10, 2));
         assert!(s.connected);
         assert_eq!(s.updates, 5);
@@ -589,15 +521,6 @@ mod server_tests {
         }
     }
 
-    fn dp_string(s: &str) -> Datapoint {
-        Datapoint {
-            timestamp: None,
-            value: Some(proto::Value {
-                typed_value: Some(value::TypedValue::String(s.to_string())),
-            }),
-        }
-    }
-
     struct MockVal;
 
     #[async_trait]
@@ -609,23 +532,10 @@ mod server_tests {
 
         async fn get_value(
             &self,
-            request: tonic::Request<proto::GetValueRequest>,
+            _: tonic::Request<proto::GetValueRequest>,
         ) -> Result<tonic::Response<proto::GetValueResponse>, tonic::Status> {
-            let path = request
-                .into_inner()
-                .signal_id
-                .and_then(|s| s.signal)
-                .and_then(|sig| match sig {
-                    proto::signal_id::Signal::Path(p) => Some(p),
-                    _ => None,
-                });
-            let dp = if path.as_deref() == Some(PROVIDER_VERSION_PATH) {
-                Some(dp_string("9.9.9"))
-            } else {
-                None
-            };
             Ok(tonic::Response::new(proto::GetValueResponse {
-                data_point: dp,
+                data_point: None,
             }))
         }
 
@@ -641,8 +551,6 @@ mod server_tests {
             _: tonic::Request<proto::SubscribeRequest>,
         ) -> Result<tonic::Response<Self::SubscribeStream>, tonic::Status> {
             let mut entries = std::collections::HashMap::new();
-            // The provider version arrives through the subscription too.
-            entries.insert(PROVIDER_VERSION_PATH.to_string(), dp_string("9.9.9"));
             // One watch-list value.
             entries.insert(
                 WATCH[0].to_string(),
@@ -706,8 +614,7 @@ mod server_tests {
             };
             Ok(tonic::Response::new(proto::ListMetadataResponse {
                 metadata: vec![
-                    // Two signals (one actuator), one branch node (ignored),
-                    // plus the provider-version signal.
+                    // Two signals (one actuator), one branch node (ignored).
                     meta(
                         "Vehicle.A",
                         DataType::Float as i32,
@@ -719,11 +626,6 @@ mod server_tests {
                         proto::EntryType::Actuator as i32,
                     ),
                     meta("Vehicle.Branch", DataType::Unspecified as i32, 0),
-                    meta(
-                        PROVIDER_VERSION_PATH,
-                        DataType::String as i32,
-                        proto::EntryType::Sensor as i32,
-                    ),
                 ],
             }))
         }
@@ -788,9 +690,8 @@ mod server_tests {
         let s = state.snapshot();
         assert_eq!(s.server_name.as_deref(), Some("mock-broker"));
         assert_eq!(s.server_version.as_deref(), Some("1.2.3"));
-        assert_eq!(s.provider_version.as_deref(), Some("9.9.9"));
-        // 3 typed entries, branch node ignored.
-        assert_eq!(s.signals, 3);
+        // 2 typed entries, branch node ignored.
+        assert_eq!(s.signals, 2);
         assert_eq!(s.actors, 1);
         // The subscription stream ended, so the client marked itself
         // disconnected again (and returned an error above).
