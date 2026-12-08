@@ -64,6 +64,8 @@ Options:
   --oled-height <n>      panel height in pixels, multiple of 8 (default: 32)
   --font <file>          TTF font file (default: bundled DejaVu Sans)
   --font-size <px>       font size in pixels (default: 7.0)
+  --renderer <name>      frame output: 'oled' (default) or 'console'
+                         (ASCII art on stdout; serve/once only)
   --page <name>          page to render: 'kuksa' or 'system'
                          (serve: pin one page; once: required)
   --text <lines>         (once) render these text lines, '\n' separates

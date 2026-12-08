@@ -69,6 +69,7 @@ blinking `*` appears on the system page.
 | `--oled-height <n>` | `32` | Panel height in pixels (multiple of 8). |
 | `--font <file>` | bundled | TTF font file (any TrueType font). |
 | `--font-size <px>` | `7.0` | Font size in pixels (em). |
+| `--renderer <name>` | `oled` | Output: `oled` or `console` (serve/once). |
 | `--page <name>` | — | Page to render: `kuksa` or `system`. |
 | `--text <lines>` | — | `once` only: render these text lines (`\n` separates). |
 | `--outfile <file>` | — | `dump` only: output image file (PPM). |
@@ -95,6 +96,7 @@ oled:
 font:
   # path: /path/to/MyFont.ttf   # default: bundled DejaVu Sans
   size: 7.0
+# renderer: console             # frame output: oled (default) or console
 serve:
   interval: 1.0
   page_secs: 5.0
@@ -118,6 +120,7 @@ For development on a workstation without an OLED panel:
 
 ```bash
 cargo run -- dump --outfile frame.ppm   # renders one frame to a PPM image
+cargo run -- once --page kuksa --renderer console   # ASCII art on stdout
 cargo run -- signals                    # lists all catalog signal paths
 cargo run -- check                      # validates config and hardware
 ```

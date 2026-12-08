@@ -140,6 +140,24 @@ impl Framebuffer {
         self.bytes[idx] |= 1 << (y % 8);
     }
 
+    /// ASCII art rendering, one character per pixel — for console
+    /// debugging on machines without I2C/OLED hardware.
+    pub fn to_ascii(&self) -> String {
+        let mut out = String::with_capacity((self.width * self.height + self.height) * 2);
+        for y in 0..self.height {
+            for x in 0..self.width {
+                let idx = (y / 8) * self.width + x;
+                out.push(if self.bytes[idx] >> (y % 8) & 1 == 1 {
+                    '#'
+                } else {
+                    '.'
+                });
+            }
+            out.push('\n');
+        }
+        out
+    }
+
     /// PGM (P5) dump for debugging / golden tests.
     ///
     /// The buffer is SSD1306 page-major (page byte = 8 vertical pixels);
@@ -322,6 +340,16 @@ mod tests {
         let truncated = truncate(long, label_max, &font);
         assert!(font::text_width(&truncated, &font) <= label_max);
         assert!(truncated.ends_with(".."));
+    }
+
+    #[test]
+    fn ascii_art_has_one_row_per_pixel_line() {
+        let fb = render(&sample(), &Display::default(), &test_font());
+        let art = fb.to_ascii();
+        let lines: Vec<&str> = art.lines().collect();
+        assert_eq!(lines.len(), 32);
+        assert!(lines.iter().all(|l| l.len() == 128));
+        assert!(art.contains('#'), "ink must show up in ASCII art");
     }
 
     #[test]

@@ -83,6 +83,25 @@ impl Command {
     }
 }
 
+/// Where rendered frames go.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Renderer {
+    /// Drive the SSD1306 panel over I2C.
+    Oled,
+    /// Print frames as ASCII art to stdout (no hardware needed).
+    Console,
+}
+
+impl Renderer {
+    fn parse(name: &str) -> Option<Renderer> {
+        match name {
+            "oled" => Some(Renderer::Oled),
+            "console" => Some(Renderer::Console),
+            _ => None,
+        }
+    }
+}
+
 /// Parsed command line as given (`None` = flag not set on the CLI).
 #[derive(Debug, PartialEq)]
 struct RawCli {
@@ -108,6 +127,8 @@ struct RawCli {
     font: Option<String>,
     /// Font size in pixels (em).
     font_size: Option<f32>,
+    /// Frame output target: 'oled' (default) or 'console'.
+    renderer: Option<String>,
 }
 
 /// Resolved settings: CLI flags override the config file, the config
@@ -136,6 +157,8 @@ struct Cli {
     font_path: Option<String>,
     /// Font size in pixels (em).
     font_size: f32,
+    /// Frame output target.
+    renderer: Renderer,
 }
 
 /// Merge raw CLI flags over the config file and validate the result.
@@ -176,6 +199,11 @@ fn resolve(raw: &RawCli, cfg: &config::Config) -> Result<Cli, String> {
         outfile: raw.outfile.clone(),
         font_path: raw.font.clone().or(cfg.font.path.clone()),
         font_size: raw.font_size.unwrap_or(cfg.font.size),
+        renderer: match raw.renderer.as_deref().or(cfg.renderer.as_deref()) {
+            None => Renderer::Oled,
+            Some(name) => Renderer::parse(name)
+                .ok_or_else(|| format!("renderer '{}' is not 'oled' or 'console'", name))?,
+        },
     };
     // Command-specific requirements.
     match cli.command {
@@ -184,6 +212,11 @@ fn resolve(raw: &RawCli, cfg: &config::Config) -> Result<Cli, String> {
         }
         Command::Dump if cli.outfile.is_none() => {
             return Err("'dump' requires --outfile <file>".to_string())
+        }
+        Command::Dump | Command::Clear | Command::Check | Command::Signals
+            if cli.renderer == Renderer::Console =>
+        {
+            return Err("--renderer console is only valid for 'serve' or 'once'".to_string())
         }
         _ => {}
     }
@@ -242,6 +275,7 @@ fn parse(argv: &[String]) -> Result<ParseResult, String> {
                     | "--page"
                     | "--text"
                     | "--outfile"
+                    | "--renderer"
             ) {
                 i += 1;
             } else if !matches!(arg, "-h" | "--help" | "-V" | "--version") {
@@ -279,6 +313,7 @@ fn parse(argv: &[String]) -> Result<ParseResult, String> {
         outfile: None,
         font: None,
         font_size: None,
+        renderer: None,
     };
     i = 0;
     while i < argv.len() {
@@ -350,6 +385,7 @@ fn parse(argv: &[String]) -> Result<ParseResult, String> {
                 }
                 cli.outfile = next("--outfile", &mut fail);
             }
+            "--renderer" => cli.renderer = next("--renderer", &mut fail),
             other if !other.starts_with('-') => {} // the command itself
             other => fail = Some(format!("unknown argument '{}'", other)),
         }
@@ -391,6 +427,9 @@ fn print_help() {
          \x20 --outfile FILE       (dump) output image file (PPM)\n\
          \x20 --font FILE          TTF font file (default: bundled DejaVu Sans)\n\
          \x20 --font-size PX       font size in pixels (default 7.0)\n\
+         \x20 --renderer NAME      frame output: 'oled' (default) or\n\
+         \x20                        'console' (ASCII art on stdout;\n\
+         \x20                        serve/once only)\n\
          \x20 --interval SECS      (serve) refresh interval (default 1.0)\n\
          \x20 --page-secs SECS     (serve) page rotation period (default 5.0, 0 = off)\n\
          \x20 --version            print version and exit\n\
@@ -491,6 +530,21 @@ fn load_font(cli: &Cli) -> Font {
     font.unwrap_or_else(|e| panic!("cannot load font: {}", e))
 }
 
+/// Debug panel that prints frames as ASCII art instead of driving a
+/// display — for workstations without I2C/OLED hardware.
+struct ConsolePanel;
+
+impl Panel for ConsolePanel {
+    fn write_frame(&self, frame: &Framebuffer) -> io::Result<()> {
+        print!("{}", frame.to_ascii());
+        Ok(())
+    }
+    fn clear(&self) -> io::Result<()> {
+        println!();
+        Ok(())
+    }
+}
+
 /// `serve`: render pages on the OLED until SIGINT/SIGTERM.
 fn cmd_serve(cli: &Cli) {
     install_signal_handlers();
@@ -504,8 +558,13 @@ fn cmd_serve(cli: &Cli) {
         page_secs: cli.page_secs,
         pinned: cli.page,
     };
-    let panel = open_panel(cli);
-    render_loop(&state, &panel, &ctx, &STOP);
+    match cli.renderer {
+        Renderer::Console => render_loop(&state, &ConsolePanel, &ctx, &STOP),
+        Renderer::Oled => {
+            let panel = open_panel(cli);
+            render_loop(&state, &panel, &ctx, &STOP);
+        }
+    }
 }
 
 /// `check`: validate config, hardware and broker connectivity.
@@ -613,6 +672,10 @@ fn cmd_once(cli: &Cli) {
         }
     };
     let framebuffer = render(&frame, &display(cli), &font);
+    if cli.renderer == Renderer::Console {
+        println!("{}", framebuffer.to_ascii());
+        return;
+    }
     let panel = open_panel(cli);
     if let Err(e) = Ssd1306::write_frame(&panel, &framebuffer.bytes) {
         eprintln!("OLED write failed: {}", e);
@@ -716,6 +779,14 @@ mod tests {
     fn resolved(list: &[&str]) -> Cli {
         let raw = parse_ok(list);
         resolve(&raw, &config::Config::default()).expect("valid command line")
+    }
+
+    /// True when parsing *and* resolving fails.
+    fn resolved_err(list: &[&str]) -> bool {
+        match parse(&list.iter().map(|s| s.to_string()).collect::<Vec<_>>()) {
+            Ok(ParseResult::Cli(raw)) => resolve(&raw, &config::Config::default()).is_err(),
+            _ => true,
+        }
     }
 
     fn args(list: &[&str]) -> Result<ParseResult, String> {
@@ -886,6 +957,24 @@ mod tests {
             "x".to_string()
         ])
         .is_err());
+    }
+
+    #[test]
+    fn renderer_console_and_validation() {
+        let a = resolved(&["once", "--page", "kuksa", "--renderer", "console"]);
+        assert_eq!(a.renderer, Renderer::Console);
+        let d = resolved(&["serve", "--renderer", "oled"]);
+        assert_eq!(d.renderer, Renderer::Oled);
+        // console is rejected for commands that drive no display loop
+        assert!(resolved_err(&[
+            "dump",
+            "--outfile",
+            "x.ppm",
+            "--renderer",
+            "console"
+        ]));
+        // unknown renderer names are rejected
+        assert!(resolved_err(&["serve", "--renderer", "vga"]));
     }
 
     #[test]

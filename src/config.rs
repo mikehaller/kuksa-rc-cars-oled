@@ -20,6 +20,7 @@ impl Default for Config {
             font: FontConfig::default(),
             serve: ServeConfig::default(),
             page: None,
+            renderer: None,
         }
     }
 }
@@ -40,6 +41,8 @@ pub struct Config {
     pub serve: ServeConfig,
     /// Page to render ('kuksa' or 'system').
     pub page: Option<String>,
+    /// Frame output target: 'oled' (default) or 'console'.
+    pub renderer: Option<String>,
 }
 
 /// OLED panel settings.
