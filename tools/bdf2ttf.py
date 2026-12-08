@@ -6,6 +6,7 @@ Spleen ships BDF only; this builds a 1-unit-per-pixel-outline TTF with
 fontTools (pixel rectangles as glyf contours), so rasterization at the
 matching pixel size is exact.
 """
+
 import re
 import sys
 
@@ -61,7 +62,6 @@ def build_ttf(bdf_path, out_path, family):
 
     used = set()
     order = [".notdef"]
-    names = {}  # encoding -> glyph name
     glyf_glyphs = {}
     metrics = {}
     cmap = {}
@@ -131,4 +131,6 @@ def build_ttf(bdf_path, out_path, family):
 
 
 if __name__ == "__main__":
-    build_ttf(sys.argv[1], sys.argv[2], sys.argv[3] if len(sys.argv) > 3 else "Converted")
+    build_ttf(
+        sys.argv[1], sys.argv[2], sys.argv[3] if len(sys.argv) > 3 else "Converted"
+    )
