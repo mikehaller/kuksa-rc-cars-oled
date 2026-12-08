@@ -3,7 +3,7 @@
 //!
 //! Glyphs are rasterized on demand at the configured pixel size — no
 //! build-time generation step and any TrueType font can be used.  The
-//! bundled DejaVu Sans (see assets/NOTICE) is the compiled-in default;
+//! bundled DejaVu Sans (see assets/DejaVuSans.NOTICE) is the compiled-in default;
 //! other fonts can be selected via `--font` or the config file.
 
 use std::path::Path;
