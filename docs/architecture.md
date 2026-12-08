@@ -22,8 +22,8 @@ loosely coupled parts:
                                     └───────┬──────────┘
                                             │ 512-byte framebuffer
                                     ┌───────▼──────────┐
-                                    │ oled.rs / i2c.rs │
-                                    │ SSD1306 driver   │
+                                    │ oled-ssd1306.rs  │
+                                    │ i2c.rs — driver │
                                     └──────────────────┘
 ```
 
@@ -77,14 +77,16 @@ Line types:
 An optional status icon (check mark / warning triangle) is drawn in the
 top-right corner.
 
-## oled.rs + i2c.rs — hardware
+## oled-ssd1306.rs + i2c.rs — hardware
 
 `i2c.rs` wraps a Linux `i2c-dev` file descriptor (open, address select,
 raw write, combined write-then-read via `I2C_RDWR`).
 
-`oled.rs` implements the SSD1306 init sequence for 128×32 panels
-(charge pump on, page addressing, segment remap, contrast) and writes
-full frames page by page.
+`oled-ssd1306.rs` implements the SSD1306 driver (charge pump on, page
+addressing, segment remap, contrast) and writes full frames page by
+page.  The panel geometry (width/height) and the I2C address are
+configurable, so other SSD1306 panels (e.g. 128x64) work as well;
+other controller chips can be added as sibling drivers.
 
 ## Generated code and data
 

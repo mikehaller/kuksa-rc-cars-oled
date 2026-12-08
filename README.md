@@ -108,7 +108,7 @@ src/render.rs    frame layout, framebuffer, status icons
 src/font.rs      font lookup (includes the generated font_data.rs)
 src/font_data.rs GENERATED bitmap/advance/kerning table — do not edit
 src/i2c.rs       I²C device handle (/dev/i2c-<bus>)
-src/oled.rs      SSD1306 driver (init sequence, page addressing)
+src/oled-ssd1306.rs  SSD1306 driver (init sequence, page addressing)
 proto/           vendored Kuksa VAL v2 protos (see proto/NOTICE)
 tools/           font extraction + golden-frame generator (needs Pillow)
 tests/           golden-file tests (tests/golden/*.ppm)

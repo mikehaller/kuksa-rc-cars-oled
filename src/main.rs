@@ -28,9 +28,9 @@ use std::time::{Duration, Instant};
 
 use kuksa_oled_display::broker::{self, BrokerState};
 use kuksa_oled_display::i2c::I2cBus;
-use kuksa_oled_display::oled::{Ssd1306, DEFAULT_OLED_ADDR};
+use kuksa_oled_display::oled_ssd1306::{Ssd1306, DEFAULT_OLED_ADDR};
 use kuksa_oled_display::pages::{self, Page};
-use kuksa_oled_display::render::{render, Framebuffer};
+use kuksa_oled_display::render::{render, Framebuffer, HEIGHT, WIDTH};
 
 static STOP: AtomicBool = AtomicBool::new(false);
 
@@ -330,7 +330,8 @@ fn open_panel(cli: &Cli) -> Ssd1306<I2cBus> {
             cli.bus, e
         )
     });
-    Ssd1306::new(bus, cli.oled_addr).unwrap_or_else(|e| panic!("SSD1306 init failed: {}", e))
+    Ssd1306::new(bus, cli.oled_addr, WIDTH, HEIGHT)
+        .unwrap_or_else(|e| panic!("SSD1306 init failed: {}", e))
 }
 
 /// Spawn the background broker client and wait for the first data.
@@ -388,7 +389,7 @@ fn cmd_check(cli: &Cli) -> i32 {
     println!("  page secs:   {:.1}", cli.page_secs);
 
     print!("hardware:    ");
-    match I2cBus::open(cli.bus).and_then(|bus| Ssd1306::new(bus, cli.oled_addr)) {
+    match I2cBus::open(cli.bus).and_then(|bus| Ssd1306::new(bus, cli.oled_addr, WIDTH, HEIGHT)) {
         Ok(_) => println!(
             "OK (SSD1306 at 0x{:02x} on /dev/i2c-{})",
             cli.oled_addr, cli.bus
