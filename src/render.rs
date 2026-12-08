@@ -2,19 +2,20 @@
 //! Frame renderer: draws text lines into a 1-bpp framebuffer of
 //! configurable panel geometry (default 128x32).
 //!
-//! Layout: rows at an 8-px pitch (DejaVu Sans size 9 → 7-px ink → 1-px
-//! gap), first row origin `y = -2`, text origin at `x = TEXT_X`.  Each
+//! Layout: rows at an 8-px pitch, first baseline at `FIRST_BASELINE_Y`,
+//! text origin at `x = TEXT_X`.  Glyphs are rasterized at runtime from
+//! the configured TTF font (see `font.rs`).  Each
 //! line is either a full string or a *pair*: label on the left
 //! (truncated with ".." if too long), value right-aligned so it is never
 //! cut.  An optional status icon (check mark / warning triangle) blinks
 //! in the top-right corner.
 
-use crate::font::{glyph, text_width};
+use crate::font::{self, Font};
 
 /// Vertical text pitch in pixels (ink height + gap).
 pub const ROW_PITCH: i32 = 8;
-/// Y origin of the first text row.
-pub const FIRST_ROW_Y: i32 = -2;
+/// Baseline of the first text row.
+pub const FIRST_BASELINE_Y: i32 = 5;
 /// Left text margin.
 pub const TEXT_X: i32 = 4;
 /// Right text margin (pairs on lines without an icon).
@@ -160,8 +161,8 @@ impl Framebuffer {
 }
 
 /// Truncate `text` from the end (adding "..") so it fits `max_w` pixels.
-pub fn truncate(text: &str, max_w: i32) -> String {
-    if text_width(text) <= max_w {
+pub fn truncate(text: &str, max_w: i32, font: &Font) -> String {
+    if font::text_width(text, font) <= max_w {
         return text.to_string();
     }
     let mut s = text.to_string();
@@ -171,45 +172,10 @@ pub fn truncate(text: &str, max_w: i32) -> String {
         } else {
             format!("{}..", s)
         };
-        if text_width(&cand) <= max_w || s.is_empty() {
+        if font::text_width(&cand, font) <= max_w || s.is_empty() {
             return cand;
         }
         s.pop();
-    }
-}
-
-/// Draw `text` with its origin at `(x, y)` — the same semantics as
-/// `PIL.ImageDraw.text((x, y), text, font=...)` for the bundled DejaVu Sans
-/// font extracted by `tools/extract_font.py`.
-pub fn draw_text(fb: &mut Framebuffer, x: i32, y: i32, text: &str) {
-    // PEN_MODE selects how the pen advances; it was determined at extraction
-    // time by reproducing PIL exactly (see tools/extract_font.py).
-    let chars: Vec<u8> = text.chars().map(|c| c as u8).collect();
-    let mut pen_f = x as f64;
-    let mut pen_i = x;
-    for (i, &ch) in chars.iter().enumerate() {
-        let g = glyph(ch);
-        let gx = match crate::font::PEN_MODE {
-            0 => pen_f.floor() as i32,
-            1 => (pen_f + 0.5).floor() as i32,
-            _ => pen_i,
-        } + g.x0 as i32;
-        for row in 0..g.h as i32 {
-            let bits = g.rows[row as usize];
-            for col in 0..g.w as i32 {
-                if bits >> col & 1 == 1 {
-                    fb.set_pixel(gx + col, y + g.y0 as i32 + row);
-                }
-            }
-        }
-        let mut step = g.advance;
-        if i + 1 < chars.len() {
-            step += crate::font::kern(ch, chars[i + 1]);
-        }
-        match crate::font::PEN_MODE {
-            2 => pen_i += (step + 0.5).floor() as i32,
-            _ => pen_f += step,
-        }
     }
 }
 
@@ -226,27 +192,40 @@ fn draw_icon(fb: &mut Framebuffer, rows: &[u16], x: i32, y: i32) {
 
 /// Draw a label/value pair: label at `TEXT_X` (truncated to fit), value
 /// right-aligned at `right_x` (never truncated).
-fn draw_pair(fb: &mut Framebuffer, y: i32, label: &str, value: &str, right_x: i32) {
+fn draw_pair(
+    fb: &mut Framebuffer,
+    baseline: i32,
+    label: &str,
+    value: &str,
+    right_x: i32,
+    font: &Font,
+) {
     if value.is_empty() {
         let max_w = right_x - TEXT_X;
-        draw_text(fb, TEXT_X, y, &truncate(label, max_w));
+        font::draw(fb, TEXT_X, baseline, &truncate(label, max_w, font), font);
         return;
     }
-    let value_w = text_width(value);
+    let value_w = font::text_width(value, font);
     let label_max = right_x - PAIR_GAP - value_w - TEXT_X;
-    draw_text(fb, TEXT_X, y, &truncate(label, label_max));
+    font::draw(
+        fb,
+        TEXT_X,
+        baseline,
+        &truncate(label, label_max, font),
+        font,
+    );
     let vx = right_x - value_w;
-    draw_text(fb, vx, y, value);
+    font::draw(fb, vx, baseline, value, font);
 }
 
 /// Render one complete frame onto a framebuffer of the given geometry.
-pub fn render(frame: &Frame, display: &Display) -> Framebuffer {
+pub fn render(frame: &Frame, display: &Display, font: &Font) -> Framebuffer {
     let mut fb = Framebuffer::new(display);
     let right_x = display.width as i32 - RIGHT_MARGIN;
     for (i, line) in frame.lines.iter().enumerate().take(display.rows()) {
-        let y = FIRST_ROW_Y + i as i32 * ROW_PITCH;
+        let baseline = FIRST_BASELINE_Y + i as i32 * ROW_PITCH;
         match line {
-            Line::Full(text) => draw_text(&mut fb, TEXT_X, y, text),
+            Line::Full(text) => font::draw(&mut fb, TEXT_X, baseline, text, font),
             // The top line shares its row with the icon corner.
             Line::Pair(label, value) => {
                 let rx = if i == 0 {
@@ -254,11 +233,11 @@ pub fn render(frame: &Frame, display: &Display) -> Framebuffer {
                 } else {
                     right_x
                 };
-                draw_pair(&mut fb, y, label, value, rx);
+                draw_pair(&mut fb, baseline, label, value, rx, font);
             }
             Line::Cells(cells) => {
                 for (x, text) in cells {
-                    draw_text(&mut fb, *x, y, text);
+                    font::draw(&mut fb, *x, baseline, text, font);
                 }
             }
         }
@@ -277,6 +256,10 @@ pub fn render(frame: &Frame, display: &Display) -> Framebuffer {
 mod tests {
     use super::*;
 
+    fn test_font() -> Font {
+        Font::default_font().unwrap()
+    }
+
     fn sample() -> Frame {
         Frame::new(
             vec![
@@ -291,7 +274,7 @@ mod tests {
 
     #[test]
     fn frame_dimensions() {
-        let fb = render(&sample(), &Display::default());
+        let fb = render(&sample(), &Display::default(), &test_font());
         assert_eq!(fb.bytes.len(), 128 * 32 / 8);
         assert!(fb.bytes.iter().any(|&b| b != 0));
     }
@@ -317,7 +300,7 @@ mod tests {
             width: 128,
             height: 64,
         };
-        let fb = render(&sample(), &d);
+        let fb = render(&sample(), &d, &test_font());
         assert_eq!(fb.bytes.len(), 128 * 64 / 8);
         assert!(fb.bytes.iter().any(|&b| b != 0));
     }
@@ -326,17 +309,18 @@ mod tests {
     fn extra_lines_beyond_panel_are_ignored() {
         let mut frame = sample();
         frame.lines.push(Line::Full("overflow".into()));
-        let fb = render(&frame, &Display::default());
+        let fb = render(&frame, &Display::default(), &test_font());
         assert_eq!(fb.bytes.len(), 512);
     }
 
     #[test]
     fn pair_value_never_truncated_and_labels_fit() {
         // A very long label must be truncated so the value stays intact.
+        let font = test_font();
         let long = "a-very-long-signal-name-that-does-not-fit";
-        let label_max = 117 - PAIR_GAP - text_width("0.7.2") - TEXT_X;
-        let truncated = truncate(long, label_max);
-        assert!(text_width(&truncated) <= label_max);
+        let label_max = 117 - PAIR_GAP - font::text_width("0.7.2", &font) - TEXT_X;
+        let truncated = truncate(long, label_max, &font);
+        assert!(font::text_width(&truncated, &font) <= label_max);
         assert!(truncated.ends_with(".."));
     }
 
@@ -346,6 +330,7 @@ mod tests {
             let fb = render(
                 &Frame::new(vec![Line::Full(String::new()); 4], Some(icon)),
                 &Display::default(),
+                &test_font(),
             );
             assert!(
                 fb.bytes.iter().any(|&b| b != 0),
@@ -357,28 +342,11 @@ mod tests {
 
     #[test]
     fn longest_line_fits_panel() {
-        // Every display line must stay within the panel width.  Measured
-        // as the rendered ink extent at font size 9 (7-px ink): the widest
-        // expected line ("297 VSS Signals 6 Actors") is ~122 px of ink
-        // plus the 4-px margin.  The sum of advances would include the
-        // trailing side bearing and overstates the width.
-        let chars: Vec<u8> = "297 VSS Signals 6 Actors"
-            .chars()
-            .map(|c| c as u8)
-            .collect();
-        let mut pen = 0.0f64;
-        let mut ink = 0.0f64;
-        for (i, &ch) in chars.iter().enumerate() {
-            let g = glyph(ch);
-            let gx = pen.floor() + g.x0 as f64;
-            ink = ink.max(gx + g.w as f64);
-            let mut step = g.advance;
-            if i + 1 < chars.len() {
-                step += crate::font::kern(ch, chars[i + 1]);
-            }
-            pen += step;
-        }
-        assert!(TEXT_X as f64 + ink <= Display::default().width as f64);
+        // Every display line must stay within the panel width: the widest
+        // expected line ("297 VSS Signals 6 Actors") plus the 4-px margin.
+        let font = test_font();
+        let ink = font::text_width("297 VSS Signals 6 Actors", &font);
+        assert!(TEXT_X + ink <= Display::default().width as i32);
     }
 }
 
@@ -388,20 +356,23 @@ mod truncate_tests {
 
     #[test]
     fn truncate_short_text_unchanged() {
-        assert_eq!(truncate("abc", 100), "abc");
+        let font = Font::default_font().unwrap();
+        assert_eq!(truncate("abc", 100, &font), "abc");
     }
 
     #[test]
     fn truncate_long_text_gets_dots() {
-        let t = truncate("databroker-very-long-name", 20);
-        assert!(text_width(&t) <= 20);
+        let font = Font::default_font().unwrap();
+        let t = truncate("databroker-very-long-name", 20, &font);
+        assert!(font::text_width(&t, &font) <= 20);
         assert!(t.ends_with(".."));
     }
 
     #[test]
     fn truncate_without_room_returns_empty() {
         // Too narrow even for a prefix: empty string, no panic.
-        assert_eq!(truncate("abcdefghij", 4), "");
-        assert_eq!(truncate("abc", -1), "");
+        let font = Font::default_font().unwrap();
+        assert_eq!(truncate("abcdefghij", 4, &font), "");
+        assert_eq!(truncate("abc", -1, &font), "");
     }
 }

@@ -67,6 +67,8 @@ blinking `*` appears on the system page.
 | `--oled-addr <0xaddr>` | `0x3C` | SSD1306 I²C address. |
 | `--oled-width <n>` | `128` | Panel width in pixels. |
 | `--oled-height <n>` | `32` | Panel height in pixels (multiple of 8). |
+| `--font <file>` | bundled | TTF font file (any TrueType font). |
+| `--font-size <px>` | `7.0` | Font size in pixels (em). |
 | `--page <name>` | — | Page to render: `kuksa` or `system`. |
 | `--text <lines>` | — | `once` only: render these text lines (`\n` separates). |
 | `--outfile <file>` | — | `dump` only: output image file (PPM). |
@@ -90,6 +92,9 @@ oled:
   addr: "0x3c"
   width: 128
   height: 32
+font:
+  # path: /path/to/MyFont.ttf   # default: bundled DejaVu Sans
+  size: 7.0
 serve:
   interval: 1.0
   page_secs: 5.0

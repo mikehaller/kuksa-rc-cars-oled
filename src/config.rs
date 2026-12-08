@@ -17,6 +17,7 @@ impl Default for Config {
             broker: Some(crate::pages::DEFAULT_BROKER.to_string()),
             token: None,
             oled: OledConfig::default(),
+            font: FontConfig::default(),
             serve: ServeConfig::default(),
             page: None,
         }
@@ -33,6 +34,8 @@ pub struct Config {
     pub token: Option<String>,
     /// OLED panel settings.
     pub oled: OledConfig,
+    /// Font settings.
+    pub font: FontConfig,
     /// `serve` command settings.
     pub serve: ServeConfig,
     /// Page to render ('kuksa' or 'system').
@@ -61,6 +64,25 @@ impl Default for OledConfig {
             addr: crate::oled_ssd1306::DEFAULT_OLED_ADDR,
             width: crate::render::Display::default().width,
             height: crate::render::Display::default().height,
+        }
+    }
+}
+
+/// Font settings.
+#[derive(Debug, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct FontConfig {
+    /// Path to a TTF font file.  `None` uses the bundled DejaVu Sans.
+    pub path: Option<String>,
+    /// Font size in pixels (em).
+    pub size: f32,
+}
+
+impl Default for FontConfig {
+    fn default() -> Self {
+        Self {
+            path: None,
+            size: crate::font::DEFAULT_FONT_SIZE,
         }
     }
 }
@@ -173,6 +195,14 @@ page: system
     fn addr_accepts_integer() {
         let c: Config = serde_yaml_ng::from_str("oled:\n  addr: 60\n").unwrap();
         assert_eq!(c.oled.addr, 0x3C);
+    }
+
+    #[test]
+    fn font_config_defaults_and_override() {
+        let c: Config = serde_yaml_ng::from_str("font:\n  size: 12.0\n").unwrap();
+        assert_eq!(c.font.path, None);
+        assert_eq!(c.font.size, 12.0);
+        assert_eq!(Config::default().font.size, crate::font::DEFAULT_FONT_SIZE);
     }
 
     #[test]

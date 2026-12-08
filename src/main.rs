@@ -23,11 +23,13 @@
 //! Exit: SIGINT/SIGTERM clears the panel before quitting (`serve`).
 
 use std::io;
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use kuksa_oled_display::broker::{self, BrokerState};
 use kuksa_oled_display::config;
+use kuksa_oled_display::font::Font;
 use kuksa_oled_display::i2c::I2cBus;
 use kuksa_oled_display::oled_ssd1306::Ssd1306;
 use kuksa_oled_display::pages::{self, Page};
@@ -102,6 +104,10 @@ struct RawCli {
     text: Option<String>,
     /// `dump` only: output image file.
     outfile: Option<String>,
+    /// Font file (default: bundled DejaVu Sans).
+    font: Option<String>,
+    /// Font size in pixels (em).
+    font_size: Option<f32>,
 }
 
 /// Resolved settings: CLI flags override the config file, the config
@@ -126,6 +132,10 @@ struct Cli {
     text: Option<String>,
     /// `dump` only: output image file.
     outfile: Option<String>,
+    /// Font file (None: bundled DejaVu Sans).
+    font_path: Option<String>,
+    /// Font size in pixels (em).
+    font_size: f32,
 }
 
 /// Merge raw CLI flags over the config file and validate the result.
@@ -164,6 +174,8 @@ fn resolve(raw: &RawCli, cfg: &config::Config) -> Result<Cli, String> {
         },
         text: raw.text.clone(),
         outfile: raw.outfile.clone(),
+        font_path: raw.font.clone().or(cfg.font.path.clone()),
+        font_size: raw.font_size.unwrap_or(cfg.font.size),
     };
     // Command-specific requirements.
     match cli.command {
@@ -180,6 +192,7 @@ fn resolve(raw: &RawCli, cfg: &config::Config) -> Result<Cli, String> {
 
 /// Outcome of parsing: either a raw command line, or `--help`/`--version`.
 #[derive(Debug, PartialEq)]
+#[allow(clippy::large_enum_variant)] // RawCli is only built on the CLI path
 enum ParseResult {
     Cli(RawCli),
     Help,
@@ -222,6 +235,8 @@ fn parse(argv: &[String]) -> Result<ParseResult, String> {
                     | "--oled-addr"
                     | "--oled-width"
                     | "--oled-height"
+                    | "--font"
+                    | "--font-size"
                     | "--interval"
                     | "--page-secs"
                     | "--page"
@@ -262,6 +277,8 @@ fn parse(argv: &[String]) -> Result<ParseResult, String> {
         page: None,
         text: None,
         outfile: None,
+        font: None,
+        font_size: None,
     };
     i = 0;
     while i < argv.len() {
@@ -321,6 +338,12 @@ fn parse(argv: &[String]) -> Result<ParseResult, String> {
                 };
             }
             "--text" => cli.text = next("--text", &mut fail),
+            "--font" => cli.font = next("--font", &mut fail),
+            "--font-size" => {
+                cli.font_size = next("--font-size", &mut fail)
+                    .and_then(|v| v.parse().ok())
+                    .filter(|v| *v > 0.0)
+            }
             "--outfile" => {
                 if cli.command != Command::Dump {
                     return Err("--outfile is only valid for 'dump'".to_string());
@@ -366,6 +389,8 @@ fn print_help() {
          \x20                        (serve: pin one page; once: required)\n\
          \x20 --text LINES         (once) render these text lines, '\\n' separates\n\
          \x20 --outfile FILE       (dump) output image file (PPM)\n\
+         \x20 --font FILE          TTF font file (default: bundled DejaVu Sans)\n\
+         \x20 --font-size PX       font size in pixels (default 7.0)\n\
          \x20 --interval SECS      (serve) refresh interval (default 1.0)\n\
          \x20 --page-secs SECS     (serve) page rotation period (default 5.0, 0 = off)\n\
          \x20 --version            print version and exit\n\
@@ -456,21 +481,31 @@ fn broker_snapshot(state: &BrokerState) -> (broker::State, u64) {
     (second, rate)
 }
 
+/// Load the configured font (bundled default or a file from CLI/config).
+fn load_font(cli: &Cli) -> Font {
+    let size = cli.font_size;
+    let font = match &cli.font_path {
+        Some(path) => Font::from_path(Path::new(path), size),
+        None => Font::from_bytes(kuksa_oled_display::font::DEFAULT_FONT_BYTES, size),
+    };
+    font.unwrap_or_else(|e| panic!("cannot load font: {}", e))
+}
+
 /// `serve`: render pages on the OLED until SIGINT/SIGTERM.
 fn cmd_serve(cli: &Cli) {
     install_signal_handlers();
     let state = spawn_broker(cli);
-    let interval = Duration::from_secs_f64(cli.interval);
+    let font = load_font(cli);
+    let d = display(cli);
+    let ctx = RenderCtx {
+        display: &d,
+        font: &font,
+        interval: Duration::from_secs_f64(cli.interval),
+        page_secs: cli.page_secs,
+        pinned: cli.page,
+    };
     let panel = open_panel(cli);
-    render_loop(
-        &state,
-        &panel,
-        &display(cli),
-        interval,
-        cli.page_secs,
-        cli.page,
-        &STOP,
-    );
+    render_loop(&state, &panel, &ctx, &STOP);
 }
 
 /// `check`: validate config, hardware and broker connectivity.
@@ -487,6 +522,11 @@ fn cmd_check(cli: &Cli) -> i32 {
     println!("  i2c bus:     {}", cli.bus);
     println!("  oled addr:   0x{:02x}", cli.oled_addr);
     println!("  panel:       {}x{}", cli.oled_width, cli.oled_height);
+    println!(
+        "  font:        {} ({:.1}px)",
+        cli.font_path.as_deref().unwrap_or("bundled DejaVu Sans"),
+        cli.font_size
+    );
     println!("  interval:    {:.1}s", cli.interval);
     println!("  page secs:   {:.1}", cli.page_secs);
 
@@ -533,9 +573,11 @@ fn cmd_dump(cli: &Cli) {
     let state = spawn_broker(cli);
     let (snapshot, rate) = broker_snapshot(&state);
     let page = cli.page.unwrap_or(Page::Kuksa);
+    let font = load_font(cli);
     let frame = render(
-        &pages::frame(page, &snapshot, rate, true, true),
+        &pages::frame(page, &snapshot, rate, true, true, &font),
         &display(cli),
+        &font,
     );
     std::fs::write(&path, frame.to_ppm())
         .unwrap_or_else(|e| panic!("cannot write {}: {}", path, e));
@@ -560,16 +602,17 @@ fn cmd_signals(cli: &Cli) -> i32 {
 
 /// `once`: render a single page or static text and exit.
 fn cmd_once(cli: &Cli) {
+    let font = load_font(cli);
     let frame = match &cli.text {
         Some(text) => pages::text_frame(text),
         None => {
             let state = spawn_broker(cli);
             let (snapshot, rate) = broker_snapshot(&state);
             let page = cli.page.expect("validated by parse");
-            pages::frame(page, &snapshot, rate, true, true)
+            pages::frame(page, &snapshot, rate, true, true, &font)
         }
     };
-    let framebuffer = render(&frame, &display(cli));
+    let framebuffer = render(&frame, &display(cli), &font);
     let panel = open_panel(cli);
     if let Err(e) = Ssd1306::write_frame(&panel, &framebuffer.bytes) {
         eprintln!("OLED write failed: {}", e);
@@ -599,26 +642,32 @@ impl Panel for Ssd1306<I2cBus> {
     }
 }
 
+/// Static render configuration for the loop.
+struct RenderCtx<'a> {
+    display: &'a Display,
+    font: &'a Font,
+    interval: Duration,
+    /// Page rotation period in seconds (0 disables rotation).
+    page_secs: f64,
+    /// Pinned page (None: rotate).
+    pinned: Option<Page>,
+}
+
 /// Render loop: rotates pages, writes frames until `stop` is set, and
 /// clears the panel on the way out.
-fn render_loop<P: Panel>(
-    state: &BrokerState,
-    panel: &P,
-    display: &Display,
-    interval: Duration,
-    page_secs: f64,
-    pinned: Option<Page>,
-    stop: &AtomicBool,
-) {
+fn render_loop<P: Panel>(state: &BrokerState, panel: &P, ctx: &RenderCtx, stop: &AtomicBool) {
     // Updates seen since the previous frame — the per-second rate.
     let mut last_updates = 0u64;
     let mut frame_no = 0u64;
-    let mut page = pinned.unwrap_or(Page::Kuksa);
+    let mut page = ctx.pinned.unwrap_or(Page::Kuksa);
     let mut page_start = Instant::now();
 
     while !stop.load(Ordering::Relaxed) {
         // Page rotation (unless pinned via --page or disabled).
-        if pinned.is_none() && page_secs > 0.0 && page_start.elapsed().as_secs_f64() >= page_secs {
+        if ctx.pinned.is_none()
+            && ctx.page_secs > 0.0
+            && page_start.elapsed().as_secs_f64() >= ctx.page_secs
+        {
             page = page.other();
             page_start = Instant::now();
         }
@@ -628,15 +677,19 @@ fn render_loop<P: Panel>(
         // Icon and charging asterisk blink on opposite phases so both stay
         // readable at the same time.
         let blink = frame_no.is_multiple_of(2);
-        let frame = render(&pages::frame(page, &snapshot, rate, blink, !blink), display);
+        let frame = render(
+            &pages::frame(page, &snapshot, rate, blink, !blink, ctx.font),
+            ctx.display,
+            ctx.font,
+        );
         frame_no += 1;
         if let Err(e) = panel.write_frame(&frame) {
             eprintln!("OLED write failed: {}", e);
         }
         // Sleep in small slices so SIGINT stays responsive.
-        let slice = interval.min(Duration::from_millis(50));
+        let slice = ctx.interval.min(Duration::from_millis(50));
         let mut waited = Duration::ZERO;
-        while waited < interval && !stop.load(Ordering::Relaxed) {
+        while waited < ctx.interval && !stop.load(Ordering::Relaxed) {
             std::thread::sleep(slice);
             waited += slice;
         }
@@ -649,6 +702,7 @@ fn render_loop<P: Panel>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::OnceLock;
 
     fn parse_ok(list: &[&str]) -> RawCli {
         match parse(&list.iter().map(|s| s.to_string()).collect::<Vec<_>>()) {
@@ -901,11 +955,18 @@ mod tests {
     }
 
     /// Render the frame the loop would produce for `page` in blink phase.
+    fn test_font() -> &'static Font {
+        static FONT: OnceLock<Font> = OnceLock::new();
+        FONT.get_or_init(|| Font::default_font().expect("bundled font"))
+    }
+
     fn expected(state: &BrokerState, page: Page, frame_no: u64) -> Framebuffer {
         let blink = frame_no.is_multiple_of(2);
+        let font = test_font();
         render(
-            &pages::frame(page, &state.snapshot(), 0, blink, !blink),
+            &pages::frame(page, &state.snapshot(), 0, blink, !blink, font),
             &Display::default(),
+            font,
         )
     }
 
@@ -922,15 +983,15 @@ mod tests {
             std::thread::sleep(Duration::from_millis(200));
             s.store(true, Ordering::Relaxed);
         });
-        render_loop(
-            &broker_state(),
-            &panel,
-            &Display::default(),
+        let display = Display::default();
+        let ctx = RenderCtx {
+            display: &display,
+            font: test_font(),
             interval,
             page_secs,
             pinned,
-            &stop,
-        );
+        };
+        render_loop(&broker_state(), &panel, &ctx, &stop);
         std::mem::take(&mut *panel.frames.lock().unwrap())
     }
 

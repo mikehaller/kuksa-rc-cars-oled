@@ -3,7 +3,7 @@
 //! from a broker-state snapshot.
 
 use crate::broker;
-use crate::font::text_width;
+use crate::font::{text_width, Font};
 use crate::render::{Frame, Line, StatusIcon};
 
 /// Default Kuksa Databroker endpoint.
@@ -61,6 +61,7 @@ pub fn frame(
     rate: u64,
     blink: bool,
     charge_blink: bool,
+    font: &Font,
 ) -> Frame {
     let connected = state.connected;
     let icon = if blink {
@@ -102,7 +103,7 @@ pub fn frame(
                 },
             ),
         ],
-        Page::System => system_page(state, charge_blink),
+        Page::System => system_page(state, charge_blink, font),
     };
     Frame::new(lines, icon)
 }
@@ -128,7 +129,7 @@ fn pct(state: &broker::State, path: &str) -> String {
 /// System page: load stats, power mode/power, battery voltage and the
 /// charging indicator.  All values come from the VSS subscription; the IP
 /// address shows "n/a" when no signal is available yet.
-fn system_page(state: &broker::State, charge_blink: bool) -> Vec<Line> {
+fn system_page(state: &broker::State, charge_blink: bool, font: &Font) -> Vec<Line> {
     // Charging: battery current positive above threshold.
     let charging = state
         .value(P_IBAT)
@@ -151,7 +152,7 @@ fn system_page(state: &broker::State, charge_blink: bool) -> Vec<Line> {
     };
     let mut row0 = vec![(4, ip_label.clone())];
     if charging && charge_blink {
-        let ax = 4 + text_width(&ip_label) + 6;
+        let ax = 4 + text_width(&ip_label, font) + 6;
         row0.push((ax, "*".to_string()));
     }
 
@@ -192,6 +193,10 @@ fn system_page(state: &broker::State, charge_blink: bool) -> Vec<Line> {
 mod tests {
     use super::*;
     use crate::render::{render, Display};
+
+    fn test_font() -> Font {
+        Font::default_font().unwrap()
+    }
 
     /// Build a broker state with the given watch values.
     fn state_with(values: &[(&str, &str)]) -> broker::State {
@@ -240,7 +245,7 @@ mod tests {
     #[test]
     fn kuksa_page_connected() {
         let state = state_with(&[]);
-        let f = frame(Page::Kuksa, &state, 302, true, false);
+        let f = frame(Page::Kuksa, &state, 302, true, false, &test_font());
         assert_eq!(f.icon, Some(StatusIcon::Check));
         match &f.lines[0] {
             Line::Pair(name, version) => {
@@ -258,7 +263,7 @@ mod tests {
     #[test]
     fn kuksa_page_disconnected() {
         let state = broker::BrokerState::new().snapshot();
-        let f = frame(Page::Kuksa, &state, 0, true, false);
+        let f = frame(Page::Kuksa, &state, 0, true, false, &test_font());
         assert_eq!(f.icon, Some(StatusIcon::Warning));
         match &f.lines[0] {
             Line::Pair(name, _) => assert_eq!(name, "Kuksa: connecting..."),
@@ -277,14 +282,18 @@ mod tests {
     #[test]
     fn icon_blinking_toggles() {
         let state = state_with(&[]);
-        assert!(frame(Page::Kuksa, &state, 0, true, false).icon.is_some());
-        assert!(frame(Page::Kuksa, &state, 0, false, false).icon.is_none());
+        assert!(frame(Page::Kuksa, &state, 0, true, false, &test_font())
+            .icon
+            .is_some());
+        assert!(frame(Page::Kuksa, &state, 0, false, false, &test_font())
+            .icon
+            .is_none());
     }
 
     #[test]
     fn system_page_offline_ip() {
         let state = state_with(&[]);
-        let f = frame(Page::System, &state, 0, false, false);
+        let f = frame(Page::System, &state, 0, false, false, &test_font());
         match &f.lines[0] {
             Line::Cells(cells) => assert_eq!(cells[0].1, "IP: offline"),
             other => panic!("expected cells, got {:?}", other),
@@ -304,7 +313,7 @@ mod tests {
             (P_DSK, "57.0"),
             (P_POWER, "1.3"),
         ]);
-        let f = frame(Page::System, &state, 0, false, false);
+        let f = frame(Page::System, &state, 0, false, false, &test_font());
         match &f.lines[0] {
             Line::Cells(cells) => assert_eq!(cells[0].1, "IP: 192.0.2.15"),
             other => panic!("expected cells, got {:?}", other),
@@ -329,7 +338,7 @@ mod tests {
     #[test]
     fn system_page_empty_ip_when_net_up() {
         let state = state_with(&[(P_NET, "true"), (P_IP, "")]);
-        let f = frame(Page::System, &state, 0, false, false);
+        let f = frame(Page::System, &state, 0, false, false, &test_font());
         match &f.lines[0] {
             Line::Cells(cells) => assert_eq!(cells[0].1, "IP: -"),
             other => panic!("expected cells, got {:?}", other),
@@ -340,8 +349,8 @@ mod tests {
     fn charging_asterisk_blinks() {
         let values = [(P_IP, "10.0.0.1"), (P_NET, "true"), (P_IBAT, "2.5")];
         let state = state_with(&values);
-        let with_star = frame(Page::System, &state, 0, false, true);
-        let without = frame(Page::System, &state, 0, false, false);
+        let with_star = frame(Page::System, &state, 0, false, true, &test_font());
+        let without = frame(Page::System, &state, 0, false, false, &test_font());
         let stars = |f: &Frame| match &f.lines[0] {
             Line::Cells(cells) => cells.iter().any(|(_, v)| v == "*"),
             _ => false,
@@ -354,7 +363,7 @@ mod tests {
     fn charging_below_threshold_no_asterisk() {
         let values = [(P_IP, "10.0.0.1"), (P_NET, "true"), (P_IBAT, "0.01")];
         let state = state_with(&values);
-        let f = frame(Page::System, &state, 0, false, true);
+        let f = frame(Page::System, &state, 0, false, true, &test_font());
         match &f.lines[0] {
             Line::Cells(cells) => assert!(!cells.iter().any(|(_, v)| v == "*")),
             other => panic!("expected cells, got {:?}", other),
@@ -364,7 +373,7 @@ mod tests {
     #[test]
     fn system_page_missing_values_show_dash() {
         let state = state_with(&[]);
-        let f = frame(Page::System, &state, 0, false, false);
+        let f = frame(Page::System, &state, 0, false, false, &test_font());
         match &f.lines[1] {
             Line::Pair(mode, vbat) => {
                 assert_eq!(mode, "MODE: -");
@@ -378,7 +387,11 @@ mod tests {
     fn frame_renders_within_panel() {
         let state = state_with(&[]);
         for page in [Page::Kuksa, Page::System] {
-            let fb = render(&frame(page, &state, 302, true, true), &Display::default());
+            let fb = render(
+                &frame(page, &state, 302, true, true, &test_font()),
+                &Display::default(),
+                &test_font(),
+            );
             assert_eq!(fb.bytes.len(), 128 * 32 / 8);
             assert!(fb.bytes.iter().any(|&b| b != 0));
         }

@@ -23,9 +23,8 @@ Documentation: [User Guide](docs/user-guide.md) |
 
 - Lean, dependency-light Rust implementation (tonic/prost gRPC client).
 - SSD1306 driver with page addressing; configurable I²C bus and address.
-- Embedded DejaVu Sans bitmap font — no runtime font dependencies.
-- Golden-file tests that verify the renderer pixel-exactly against a
-  Pillow reference rendering.
+- Runtime TTF rasterization (fontdue): the bundled DejaVu Sans is the
+  default, any other TrueType font can be selected (`--font`).
 - Static musl cross-build script for aarch64 targets.
 
 ## Building
@@ -63,6 +62,8 @@ Options:
   --oled-addr <0xaddr>   SSD1306 I²C address (default: 0x3C)
   --oled-width <n>       panel width in pixels (default: 128)
   --oled-height <n>      panel height in pixels, multiple of 8 (default: 32)
+  --font <file>          TTF font file (default: bundled DejaVu Sans)
+  --font-size <px>       font size in pixels (default: 7.0)
   --page <name>          page to render: 'kuksa' or 'system'
                          (serve: pin one page; once: required)
   --text <lines>         (once) render these text lines, '\n' separates
@@ -108,22 +109,13 @@ WantedBy=multi-user.target
 ```text
 src/main.rs      CLI, refresh loop, page layout assembly
 src/broker.rs    Kuksa VAL v2 gRPC client (server info, metadata, subscribe)
+src/config.rs    optional kuksa-oled-display.yaml config file
 src/render.rs    frame layout, framebuffer, status icons
-src/font.rs      font lookup (includes the generated font_data.rs)
-src/font_data.rs GENERATED bitmap/advance/kerning table — do not edit
+src/font.rs      runtime TTF rasterization (fontdue)
 src/i2c.rs       I²C device handle (/dev/i2c-<bus>)
 src/oled-ssd1306.rs  SSD1306 driver (init sequence, page addressing)
 proto/           vendored Kuksa VAL v2 protos (see proto/NOTICE)
-tools/           font extraction + golden-frame generator (needs Pillow)
-tests/           golden-file tests (tests/golden/*.ppm)
-```
-
-Regenerate the embedded font table and golden frames after font or layout
-changes:
-
-```bash
-python3 tools/extract_font.py
-cargo test
+assets/          bundled DejaVuSans.ttf (see assets/NOTICE)
 ```
 
 ## License
