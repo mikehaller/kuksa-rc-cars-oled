@@ -135,7 +135,7 @@ PNG you can open in an editor.  Both work without I2C hardware.
 
 The repository also keeps rendered reference GIFs (white on black,
 like the panel): `tests/generate-gifs.sh` renders the built-in fonts
-and font-size samples, and `tests/integrationtest.sh` records the live
+at their native sizes, and `tests/integrationtest.sh` records the live
 pages plus an animated rotation into [tests/gifs/](../tests/gifs/).
 Open them in any browser to inspect the rendering.
 

@@ -72,9 +72,13 @@ configured TrueType font.  Four fonts are compiled into the binary as
 generated Rust source by `build.rs` (DejaVu Sans, Tom Thumb, Tom
 Thumb Monospace and Spleen 5x8 from `assets/`), so the binary needs no
 font file on the target; any other TTF file can be loaded at runtime
-via `--font-file` or the config file.  `--font-size` is an ink height:
-the font is scaled so its tallest ASCII glyph measures exactly that
-many pixels, which keeps mixed fonts visually consistent.
+via `--font-file` or the config file.  Bitmap fonts (Spleen, Tom Thumb)
+render at their native design size so every pixel stays crisp;
+`--font-size` only scales scalable fonts such as DejaVu Sans.
+
+The line pitch is font-driven: one text line is as tall as the font's
+ASCII ink, plus the configured `line_spacing` blank lines.  The first
+ink row starts at pixel row 0 and text at column 0 — no margins.
 
 Line types:
 

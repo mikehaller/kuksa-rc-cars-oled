@@ -21,8 +21,13 @@ impl Default for Config {
             serve: ServeConfig::default(),
             page: None,
             renderer: None,
+            line_spacing: default_line_spacing(),
         }
     }
+}
+
+fn default_line_spacing() -> usize {
+    1
 }
 
 /// Top-level config file structure.
@@ -43,6 +48,9 @@ pub struct Config {
     pub page: Option<String>,
     /// Frame output target: 'oled' (default), 'console' or 'gif'.
     pub renderer: Option<String>,
+    /// Blank lines between two text lines (0 disables the gap).
+    #[serde(default = "default_line_spacing")]
+    pub line_spacing: usize,
 }
 
 /// OLED panel settings.
@@ -80,7 +88,8 @@ pub struct FontConfig {
     pub name: Option<String>,
     /// Path to a TTF font file.  Cannot be combined with `name`.
     pub file: Option<String>,
-    /// Font size in pixels: the ink height of the tallest ASCII glyph.
+    /// Font size in pixels (em) for scalable fonts; built-in bitmap
+    /// fonts ignore it and render at their native size.
     pub size: f32,
 }
 

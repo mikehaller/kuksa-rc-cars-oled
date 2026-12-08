@@ -69,15 +69,18 @@ triangle when the connection is down.
 | `--oled-addr <0xaddr>` | `0x3C` | SSD1306 I²C address. |
 | `--oled-width <n>` | `128` | Panel width in pixels. |
 | `--oled-height <n>` | `32` | Panel height in pixels (multiple of 8). |
-| `--font-name <name>` | `dejavu-sans` | Built-in font (compiled in). |
+| `--font-name <name>` | `spleen-5x8` | Built-in font (compiled in). |
 | `--font-file <path>` | — | TTF font file loaded at runtime. |
-| `--font-size <px>` | `7.0` | Font height in pixels (tallest glyph ink). |
+| `--font-size <px>` | `7.0` | Em size for scalable fonts (bitmap fonts stay native). |
+| `--line-spacing <n>` | `1` | Blank lines between two text lines (0 disables the gap). |
 
-Built-in fonts: `dejavu-sans` (default), `tom-thumb`,
-`tom-thumb-monospace` and `spleen-5x8` — all compiled into the binary,
-so no font file is needed on the target.  `--font-name` and
-`--font-file` are mutually exclusive.  `--font-size` scales the font
-so the ink of the tallest ASCII glyph is exactly that many pixels.
+Built-in fonts: `spleen-5x8` (default), `dejavu-sans`, `tom-thumb` and
+`tom-thumb-monospace` — all compiled into the binary, so no font file
+is needed on the target.  `--font-name` and `--font-file` are mutually
+exclusive.  Bitmap fonts always render at their native pixel size; for
+scalable fonts `--font-size` is the em size in pixels.  A text line is
+one font-height tall plus `--line-spacing` blank lines, and the first
+line starts at pixel (0, 0).
 | `--renderer <name>` | `oled` | `oled`, `console` or `gif` (serve/once). |
 | `--page <name>` | — | Page to render: a `pages.yaml` name or a built-in one. |
 | `--text <lines>` | — | `once` only: render these text lines (`\n` separates). |
@@ -103,9 +106,10 @@ oled:
   width: 128
   height: 32
 font:
-  # name: spleen-5x8            # built-in font (default: dejavu-sans)
+  # name: spleen-5x8            # built-in font (default: spleen-5x8)
   # file: /path/to/MyFont.ttf   # runtime TTF (not combinable with name)
-  size: 7.0                     # tallest ASCII glyph ink height in px
+  size: 7.0                     # em size for scalable fonts
+line_spacing: 1                 # blank lines between text lines
 # renderer: gif                 # frame output: oled, console or gif
 serve:
   interval: 1.0

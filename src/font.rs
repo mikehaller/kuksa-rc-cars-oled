@@ -7,9 +7,9 @@
 //! file on the target system; arbitrary TTF files can be loaded at
 //! runtime instead (`--font-file`).
 //!
-//! `--font-size` is an ink height, not an em size: every font is
-//! scaled so its tallest ASCII glyph measures exactly that many
-//! pixels, which keeps mixed fonts visually consistent.
+//! Bitmap fonts always render at their native em size (one pixel per
+//! design pixel — the only size that stays crisp); `--font-size` only
+//! applies to scalable fonts such as DejaVu Sans or `--font-file` TTFs.
 
 use std::path::Path;
 
@@ -20,20 +20,23 @@ use fontdue::{Font as TtfFont, FontSettings, Metrics};
 include!(concat!(env!("OUT_DIR"), "/built_in_fonts.rs"));
 
 /// Default built-in font name (see [`BUILT_IN_FONTS`]).
-pub const DEFAULT_FONT_NAME: &str = "dejavu-sans";
+pub const DEFAULT_FONT_NAME: &str = "spleen-5x8";
 
-/// Default font size in pixels: the ink height of the tallest ASCII
-/// glyph is scaled to this value, which fits the 8-px row pitch of the
-/// panel layout.
+/// Default font size in pixels (em) for scalable fonts; built-in
+/// bitmap fonts ignore it and render at their native size.
 pub const DEFAULT_FONT_SIZE: f32 = 7.0;
 
-/// A loaded font plus its effective rasterization size.
+/// A loaded font plus its rasterization size and layout metrics.
 #[derive(Debug)]
 pub struct Font {
     inner: TtfFont,
-    /// Em size in pixels, derived from the requested ink height so
-    /// every font renders at the same visible size.
+    /// Em size in pixels.
     size: f32,
+    /// Height of the ASCII reference ink in pixels — the basis of the
+    /// line pitch (ink height plus the configured line spacing).
+    ink_height: usize,
+    /// Baseline y that places the first ink row of line 0 at pixel row 0.
+    baseline0: i32,
 }
 
 impl Font {
@@ -43,14 +46,17 @@ impl Font {
         built_in_font(DEFAULT_FONT_NAME, DEFAULT_FONT_SIZE)
     }
 
-    /// Load a font from raw TTF bytes.  `size` is the target ink height
-    /// in pixels (tallest ASCII glyph); the em size is derived from the
-    /// font's design grid.
+    /// Load a font from raw TTF bytes at the given em size in pixels.
     pub fn from_bytes(data: &[u8], size: f32) -> Result<Font, String> {
         let inner =
             TtfFont::from_bytes(data, FontSettings::default()).map_err(|e| e.to_string())?;
-        let em = scaled_em_size(&inner, size);
-        Ok(Font { inner, size: em })
+        let (ink_height, baseline0) = ascii_ink_box(&inner, size);
+        Ok(Font {
+            inner,
+            size,
+            ink_height,
+            baseline0,
+        })
     }
 
     /// Load a font from a file path.
@@ -64,6 +70,18 @@ impl Font {
         self.size
     }
 
+    /// Height of the ASCII reference ink in pixels — one rendered text
+    /// line is this tall.
+    pub fn text_height(&self) -> usize {
+        self.ink_height
+    }
+
+    /// Baseline y that places the first ink row of the first line at
+    /// pixel row 0 (no top margin).
+    pub fn baseline0(&self) -> i32 {
+        self.baseline0
+    }
+
     /// Rasterize one character: `(metrics, coverage bitmap)`.  The bitmap
     /// is `width * height` bytes, 0..=255 coverage, first row on top.
     /// Missing characters fall back to the font's default glyph.
@@ -72,74 +90,62 @@ impl Font {
     }
 }
 
-/// Em size (px) whose ASCII reference ink is as close to `target_px`
-/// as pixel quantization allows.
-///
-/// Ink height scales linearly with the em size, so one probe at 100 px
-/// gives the continuous solution; because the ink is then quantized to
-/// whole pixels, we search around that solution for the em whose ink
-/// lands closest to the target (ties go to the em closest to the
-/// continuous solution, keeping glyphs at their natural size).
-fn scaled_em_size(inner: &TtfFont, target_px: f32) -> f32 {
-    let probe = 100.0f32;
-    let ink0 = reference_ink_height(inner, probe);
-    let guess = if ink0 > 0.0 {
-        probe * target_px / ink0
-    } else {
-        target_px
-    };
-
-    let mut best_err = f32::INFINITY;
-    let mut best_dist = f32::INFINITY;
-    let mut best_em = guess;
-    for i in 0..41u32 {
-        let em = guess * (0.8 + 0.4 * i as f32 / 40.0);
-        let err = (reference_ink_height(inner, em) - target_px).abs();
-        let dist = (em - guess).abs();
-        if err < best_err - 1e-6 || (err <= best_err + 1e-6 && dist < best_dist) {
-            best_err = err;
-            best_dist = dist;
-            best_em = em;
-        }
-    }
-    best_em
-}
-
-/// Union of the ink boxes of the printable ASCII reference set
-/// (0x20..=0x7E) in pixels at `size` — the height `--font-size` scales
-/// to.
-fn reference_ink_height(inner: &TtfFont, size: f32) -> f32 {
+/// Union ink box of the printable ASCII reference set (0x20..=0x7E)
+/// at `size`, returned as (ink height in px, baseline y placing the
+/// ink top at pixel row 0).  fontdue y grows upwards; `ymin` is the
+/// ink-box bottom offset.
+fn ascii_ink_box(inner: &TtfFont, size: f32) -> (usize, i32) {
     let mut bottom = f32::INFINITY;
     let mut top = f32::NEG_INFINITY;
+    let mut cap_top = f32::NEG_INFINITY;
     for cp in 0x20u32..0x7F {
         let ch = char::from_u32(cp).expect("ASCII code point");
         let (m, _) = inner.rasterize(ch, size);
         if m.height == 0 {
             continue; // blank glyph (e.g. space)
         }
-        // fontdue y grows upwards; ymin is the ink-box bottom offset.
         bottom = bottom.min(m.ymin as f32);
         top = top.max(m.ymin as f32 + m.height as f32);
+        if ch.is_ascii_uppercase() || ch.is_ascii_digit() {
+            cap_top = cap_top.max(m.ymin as f32 + m.height as f32);
+        }
     }
-    (top - bottom).max(0.0)
+    // The pitch basis is the full ink height (descenders included); the
+    // baseline is placed from the uppercase/digit top so ordinary text
+    // starts at pixel row 0.  Rarer tall glyphs (lowercase ascenders
+    // such as 'b' or 'd', braces) may lose their topmost pixel, exactly
+    // like the classic 8-px-row pixel-font layout.
+    let height = (top - bottom).ceil().max(1.0) as usize;
+    let baseline0 = (cap_top - 1.0) as i32;
+    (height, baseline0)
+}
+
+/// Native em size (px) of a built-in bitmap font — one pixel per
+/// design pixel.  `None` for scalable fonts.
+pub fn built_in_native_em(name: &str) -> Option<f32> {
+    BUILT_IN_FONTS
+        .iter()
+        .find(|(n, _, _)| *n == name)
+        .and_then(|(_, _, native)| (*native > 0).then_some(*native as f32))
 }
 
 /// Names of the compiled-in fonts (see build.rs).
 pub fn built_in_names() -> Vec<&'static str> {
-    BUILT_IN_FONTS.iter().map(|(name, _)| *name).collect()
+    BUILT_IN_FONTS.iter().map(|(name, _, _)| *name).collect()
 }
 
 /// True when `name` refers to a compiled-in font.
 pub fn is_built_in(name: &str) -> bool {
-    BUILT_IN_FONTS.iter().any(|(n, _)| *n == name)
+    BUILT_IN_FONTS.iter().any(|(n, _, _)| *n == name)
 }
 
-/// Load a compiled-in font by name at the given ink height.
+/// Load a compiled-in font by name.  Bitmap fonts always use their
+/// native em size (`size` is ignored); scalable fonts use `size`.
 pub fn built_in_font(name: &str, size: f32) -> Result<Font, String> {
-    let data = BUILT_IN_FONTS
+    let (data, native) = BUILT_IN_FONTS
         .iter()
-        .find(|(n, _)| *n == name)
-        .map(|(_, data)| *data)
+        .find(|(n, _, _)| *n == name)
+        .map(|(_, data, native)| (*data, *native))
         .ok_or_else(|| {
             format!(
                 "unknown built-in font '{}' (available: {})",
@@ -147,7 +153,8 @@ pub fn built_in_font(name: &str, size: f32) -> Result<Font, String> {
                 built_in_names().join(", ")
             )
         })?;
-    Font::from_bytes(data, size)
+    let em = if native > 0 { native as f32 } else { size };
+    Font::from_bytes(data, em)
 }
 
 /// Coverage threshold (0..=255) for turning a pixel on.  Small sizes
@@ -201,8 +208,8 @@ mod tests {
     #[test]
     fn default_font_loads() {
         let font = Font::default_font().expect("default built-in font must load");
-        let ink = reference_ink_height(&font.inner, font.size);
-        assert!((ink - DEFAULT_FONT_SIZE).abs() < 0.5, "ink {ink}");
+        // The default is spleen-5x8, whose native em size is 8 px.
+        assert_eq!(font.size(), 8.0);
     }
 
     #[test]
@@ -224,14 +231,21 @@ mod tests {
     }
 
     #[test]
-    fn font_size_is_scaled_to_ink_height() {
-        // Every built-in font scales so the ASCII reference ink measures
-        // the requested number of pixels (within half a pixel).
-        for name in built_in_names() {
-            let font = built_in_font(name, 10.0).unwrap();
-            let ink = reference_ink_height(&font.inner, font.size);
-            assert!((ink - 10.0).abs() < 0.5, "{name}: ink {ink}");
+    fn bitmap_fonts_ignore_the_requested_size() {
+        // Bitmap built-ins always render at their native em size...
+        assert_eq!(built_in_native_em("spleen-5x8"), Some(8.0));
+        assert_eq!(built_in_native_em("tom-thumb"), Some(16.0));
+        assert_eq!(built_in_native_em("tom-thumb-monospace"), Some(16.0));
+        for name in ["spleen-5x8", "tom-thumb", "tom-thumb-monospace"] {
+            assert_eq!(built_in_font(name, 33.0).unwrap().size(), native_size(name));
         }
+        // ...while scalable fonts honor the requested size.
+        assert_eq!(built_in_native_em("dejavu-sans"), None);
+        assert_eq!(built_in_font("dejavu-sans", 12.0).unwrap().size(), 12.0);
+    }
+
+    fn native_size(name: &str) -> f32 {
+        built_in_native_em(name).unwrap()
     }
 
     #[test]

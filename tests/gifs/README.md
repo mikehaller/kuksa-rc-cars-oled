@@ -6,8 +6,7 @@ hardware.  White pixels on black, like the panel.
 
 | File | Content |
 |------|---------|
-| `font-<name>.gif` | sample text in each built-in font (8 px ink) |
-| `size-spleen-<n>.gif` | spleen-5x8 at ink heights 6–16 px |
+| `font-<name>.gif` | sample text in each built-in font at its native size (DejaVu Sans at em 12 on a 128x64 panel) |
 | `page-*.gif` | live pages from the integration test |
 | `rotation.gif` | animated page rotation + blinking icon |
 

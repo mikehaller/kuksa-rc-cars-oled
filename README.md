@@ -26,11 +26,13 @@ Documentation: [User Guide](docs/user-guide.md) |
 - Lean, dependency-light Rust implementation (tonic/prost gRPC client).
 - SSD1306 driver with page addressing; configurable I²C bus and address.
 - Runtime TTF rasterization (fontdue): four fonts are compiled into
-  the binary as generated Rust source (DejaVu Sans, Tom Thumb, Tom
-  Thumb Monospace, Spleen 5x8 — selected with `--font-name`), and any
-  other TTF file can be loaded at runtime (`--font-file`); the binary
-  needs no font file on the target.  `--font-size` scales the font so
-  the tallest ASCII glyph ink measures exactly that many pixels.
+  the binary as generated Rust source (Spleen 5x8 — the default — plus
+  DejaVu Sans, Tom Thumb and Tom Thumb Monospace, selected with
+  `--font-name`), and any other TTF file can be loaded at runtime
+  (`--font-file`); the binary needs no font file on the target.
+  Bitmap fonts render at their native pixel size; `--font-size` sets
+  the em size of scalable fonts.  Text lines start at the first pixel
+  and are spaced by `--line-spacing` blank lines.
 - Configurable page templates (`pages.yaml`) with `${...}` variables,
   formatting, defaults and aliases; the broker watch list is derived
   from the templates.
@@ -73,12 +75,14 @@ Options:
   --oled-width <n>       panel width in pixels (default: 128)
   --oled-height <n>      panel height in pixels, multiple of 8 (default: 32)
   --font-name <name>     built-in font compiled into the binary:
-                         'dejavu-sans' (default), 'tom-thumb',
-                         'tom-thumb-monospace' or 'spleen-5x8'
+                         'spleen-5x8' (default), 'dejavu-sans',
+                         'tom-thumb' or 'tom-thumb-monospace'
   --font-file <path>     TTF font file loaded at runtime (cannot be
                          combined with --font-name)
-  --font-size <px>       font size in pixels: the tallest ASCII glyph's
-                         ink is scaled to this height (default: 7.0)
+  --font-size <px>       em size in pixels for scalable fonts
+                         (default: 7.0; bitmap fonts stay at their
+                         native size)
+  --line-spacing <n>     blank lines between two text lines (default: 1)
   --renderer <name>      frame output: 'oled' (default), 'console'
                          (ASCII art on stdout) or 'gif' (animated GIF
                          to --outfile; serve/once only)

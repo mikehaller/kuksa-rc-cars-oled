@@ -126,6 +126,8 @@ struct RawCli {
     /// Panel geometry in pixels.
     oled_width: Option<usize>,
     oled_height: Option<usize>,
+    /// Blank lines between two text lines.
+    line_spacing: Option<usize>,
     /// `serve` only: refresh interval in seconds.
     interval: Option<f64>,
     /// `serve` only: page rotation period in seconds (0 disables).
@@ -158,6 +160,8 @@ struct Cli {
     /// Panel geometry in pixels.
     oled_width: usize,
     oled_height: usize,
+    /// Blank lines between two text lines (0 disables the gap).
+    line_spacing: usize,
     /// `serve` only: refresh interval in seconds.
     interval: f64,
     /// `serve` only: page rotation period in seconds (0 disables).
@@ -206,6 +210,7 @@ fn resolve(raw: &RawCli, cfg: &config::Config) -> Result<Cli, String> {
         page: raw.page.clone().or(cfg.page.clone()),
         text: raw.text.clone(),
         outfile: raw.outfile.clone(),
+        line_spacing: raw.line_spacing.unwrap_or(cfg.line_spacing),
         font_name: raw.font_name.clone().or(cfg.font.name.clone()),
         font_file: raw.font_file.clone().or(cfg.font.file.clone()),
         font_size: raw.font_size.unwrap_or(cfg.font.size),
@@ -215,6 +220,13 @@ fn resolve(raw: &RawCli, cfg: &config::Config) -> Result<Cli, String> {
                 .ok_or_else(|| format!("renderer '{}' is not 'oled', 'console' or 'gif'", name))?,
         },
     };
+    // The line gap must not exceed the panel height.
+    if cli.line_spacing > cli.oled_height {
+        return Err(format!(
+            "--line-spacing {} exceeds the panel height {}",
+            cli.line_spacing, cli.oled_height
+        ));
+    }
     // Font selection: a built-in name and a file are mutually exclusive,
     // and a built-in name must actually exist.
     if cli.font_name.is_some() && cli.font_file.is_some() {
@@ -312,6 +324,7 @@ fn parse(argv: &[String]) -> Result<ParseResult, String> {
                     | "--oled-addr"
                     | "--oled-width"
                     | "--oled-height"
+                    | "--line-spacing"
                     | "--font-name"
                     | "--font-file"
                     | "--font-size"
@@ -356,6 +369,7 @@ fn parse(argv: &[String]) -> Result<ParseResult, String> {
         page: None,
         text: None,
         outfile: None,
+        line_spacing: None,
         font_name: None,
         font_file: None,
         font_size: None,
@@ -411,6 +425,9 @@ fn parse(argv: &[String]) -> Result<ParseResult, String> {
             }
             "--page" => cli.page = next("--page", &mut fail),
             "--text" => cli.text = next("--text", &mut fail),
+            "--line-spacing" => {
+                cli.line_spacing = next("--line-spacing", &mut fail).and_then(|v| v.parse().ok())
+            }
             "--font-name" => cli.font_name = next("--font-name", &mut fail),
             "--font-file" => cli.font_file = next("--font-file", &mut fail),
             "--font-size" => {
@@ -459,6 +476,8 @@ fn print_help() {
          \x20 --oled-width N       panel width in pixels (default 128)\n\
          \x20 --oled-height N      panel height in pixels, multiple of 8\n\
          \x20                        (default 32)\n\
+         \x20 --line-spacing N     blank lines between two text lines\n\
+         \x20                        (0 disables the gap, default 1)\n\
          \x20 --page NAME          page to render: a name from 'pages.yaml'\n\
          \x20                        (or built-in 'kuksa'/'system'); serve:\n\
          \x20                        pin one page, once: required\n\
@@ -468,13 +487,13 @@ fn print_help() {
          \x20                        '--renderer gif' the GIF target\n\
          \x20                        (serve/once)\n\
          \x20 --font-name NAME      built-in font compiled into the binary:\n\
-         \x20                        'dejavu-sans' (default), 'tom-thumb',\n\
-         \x20                        'tom-thumb-monospace' or 'spleen-5x8'\n\
+         \x20                        'spleen-5x8' (default), 'tom-thumb',\n\
+         \x20                        'tom-thumb-monospace' or 'dejavu-sans'\n\
          \x20 --font-file PATH       TTF font file loaded at runtime (cannot\n\
          \x20                        be combined with --font-name)\n\
-         \x20 --font-size PX         font size in pixels: the tallest ASCII\n\
-         \x20                        glyph's ink is scaled to this height\n\
-         \x20                        (default 7.0)\n\
+         \x20 --font-size PX         font size in pixels (em) for scalable\n\
+         \x20                        fonts; built-in bitmap fonts always\n\
+         \x20                        render at their native size (default 7.0)\n\
          \x20 --renderer NAME      frame output: 'oled' (default),\n\
          \x20                        'console' (ASCII art on stdout) or\n\
          \x20                        'gif' (animated GIF to --outfile;\n\
@@ -529,11 +548,12 @@ fn main() {
     }
 }
 
-/// Panel geometry from the command line.
+/// Panel geometry and text layout from the command line.
 fn display(cli: &Cli) -> Display {
     Display {
         width: cli.oled_width,
         height: cli.oled_height,
+        line_spacing: cli.line_spacing,
     }
 }
 

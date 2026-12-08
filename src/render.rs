@@ -2,8 +2,9 @@
 //! Frame renderer: draws text lines into a 1-bpp framebuffer of
 //! configurable panel geometry (default 128x32).
 //!
-//! Layout: rows at an 8-px pitch, first baseline at `FIRST_BASELINE_Y`,
-//! text origin at `x = TEXT_X`.  Glyphs are rasterized at runtime from
+//! Layout: the line pitch follows the font — the ASCII ink height plus
+//! the configured line spacing — and the first ink row starts at pixel
+//! row 0 with no left margin.  Glyphs are rasterized at runtime from
 //! the configured TTF font (see `font.rs`).  Each
 //! line is either a full string or a *pair*: label on the left
 //! (truncated with ".." if too long), value right-aligned so it is never
@@ -15,12 +16,8 @@ use png::{ColorType, Encoder};
 
 use crate::font::{self, Font};
 
-/// Vertical text pitch in pixels (ink height + gap).
-pub const ROW_PITCH: i32 = 8;
-/// Baseline of the first text row.
-pub const FIRST_BASELINE_Y: i32 = 5;
-/// Left text margin.
-pub const TEXT_X: i32 = 4;
+/// Left text margin — zero, so text starts at the first pixel.
+pub const TEXT_X: i32 = 0;
 /// Right text margin (pairs on lines without an icon).
 pub const RIGHT_MARGIN: i32 = 2;
 /// Right margin of the top line (the icon owns the corner above it).
@@ -30,29 +27,27 @@ pub const PAIR_GAP: i32 = 4;
 /// Icon size (check/warning icons are 7 px wide/tall).
 pub const ICON_SIZE: i32 = 7;
 
-/// Panel geometry in pixels.
+/// Panel geometry in pixels plus the text layout spacing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Display {
     pub width: usize,
     pub height: usize,
+    /// Blank lines between two text lines (0 disables the gap).
+    pub line_spacing: usize,
 }
 
 impl Default for Display {
-    /// The common 128x32 SSD1306 panel.
+    /// The common 128x32 SSD1306 panel with a one-line gap.
     fn default() -> Self {
         Self {
             width: 128,
             height: 32,
+            line_spacing: 1,
         }
     }
 }
 
 impl Display {
-    /// Number of text rows that fit on the panel.
-    pub fn rows(&self) -> usize {
-        self.height / ROW_PITCH as usize
-    }
-
     /// X origin of the status icon (top-right corner, fully on-panel).
     pub fn icon_x(&self) -> i32 {
         self.width as i32 - ICON_SIZE - 2
@@ -311,11 +306,15 @@ fn draw_pair(
 }
 
 /// Render one complete frame onto a framebuffer of the given geometry.
+/// The line pitch is the font's ASCII ink height plus the configured
+/// line spacing; the first ink row starts at pixel row 0.
 pub fn render(frame: &Frame, display: &Display, font: &Font) -> Framebuffer {
     let mut fb = Framebuffer::new(display);
     let right_x = display.width as i32 - RIGHT_MARGIN;
-    for (i, line) in frame.lines.iter().enumerate().take(display.rows()) {
-        let baseline = FIRST_BASELINE_Y + i as i32 * ROW_PITCH;
+    let pitch = font.text_height() as i32 + display.line_spacing as i32;
+    let rows = ((display.height as i32 + display.line_spacing as i32) / pitch).max(1);
+    for (i, line) in frame.lines.iter().enumerate().take(rows as usize) {
+        let baseline = font.baseline0() + i as i32 * pitch;
         match line {
             Line::Full(text) => font::draw(&mut fb, TEXT_X, baseline, text, font),
             // The top line shares its row with the icon corner.
@@ -372,17 +371,34 @@ mod tests {
     }
 
     #[test]
-    fn display_rows_and_margins() {
+    fn line_pitch_follows_the_font() {
+        // The default font (spleen-5x8) has 8 px of ASCII ink; with the
+        // default 1 px spacing the pitch is 9 px, so a 32 px panel fits
+        // three text rows starting at pixel row 0.
+        let font = test_font();
+        assert_eq!(font.text_height(), 8);
+        let frame = Frame::new(vec![Line::Full("AAAAAAAA".into()); 5], None);
+        let fb = render(&frame, &Display::default(), &font);
+        let ink_row = |y: usize| (0..128).any(|x| fb.bytes[(y / 8) * 128 + x] >> (y % 8) & 1 == 1);
+        assert!(ink_row(0), "first ink row sits at pixel row 0");
+        assert!(!ink_row(6), "row 6 is already past the letter ink");
+        assert!(!ink_row(8), "rows 6..=8 are the spacing gap");
+        assert!(ink_row(9), "line 2 starts at row 9");
+        assert!(!ink_row(27), "no fourth row: 4 x 9 > 32 + 1");
+    }
+
+    #[test]
+    fn text_starts_at_the_first_pixel() {
+        // No left or top margin: the first ink pixel is (0, 0).
+        let frame = Frame::new(vec![Line::Full("X".into())], None);
+        let fb = render(&frame, &Display::default(), &test_font());
+        assert_eq!(fb.bytes[0] & 1, 1, "pixel (0,0) must be lit");
+    }
+
+    #[test]
+    fn display_defaults_and_margins() {
         let d = Display::default();
-        assert_eq!(d.rows(), 4);
-        assert_eq!(
-            Display {
-                width: 128,
-                height: 64
-            }
-            .rows(),
-            8
-        );
+        assert_eq!(d.line_spacing, 1);
         assert_eq!(d.icon_x(), 119);
     }
 
@@ -391,6 +407,7 @@ mod tests {
         let d = Display {
             width: 128,
             height: 64,
+            line_spacing: 1,
         };
         let fb = render(&sample(), &d, &test_font());
         assert_eq!(fb.bytes.len(), 128 * 64 / 8);
