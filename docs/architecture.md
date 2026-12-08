@@ -53,8 +53,8 @@ the active page (rotation every `--page-secs`, or a pinned page via
 `--page`) and hands the frame to the renderer. Signal handling (SIGINT/
 SIGTERM) sets a stop flag; the panel is cleared on exit.
 
-Debug paths: `--dump` writes a single PPM frame, `--stats` prints the
-broker state after a timeout — both work without I²C hardware.
+Debug paths: the `dump` command writes a single PPM frame and
+`signals` lists the catalog paths — both work without I²C hardware.
 
 ## render.rs + font.rs — framebuffer and text
 

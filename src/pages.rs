@@ -107,6 +107,16 @@ pub fn frame(
     Frame::new(lines, icon)
 }
 
+/// Build a frame from static text lines (`once --text`).  Lines beyond
+/// the panel's row count are ignored; missing rows stay empty.
+pub fn text_frame(text: &str) -> Frame {
+    let mut lines: [Line; ROWS] = std::array::from_fn(|_| Line::Full(String::new()));
+    for (slot, line) in lines.iter_mut().zip(text.lines().take(ROWS)) {
+        *slot = Line::Full(line.to_string());
+    }
+    Frame::new(lines, None)
+}
+
 /// Percent value of a watched signal as a whole number, e.g.
 /// "10.9" -> "11%" (keeps the 24-px column grid collision-free).
 fn pct(state: &broker::State, path: &str) -> String {
@@ -195,6 +205,27 @@ mod tests {
             bs.record_value(path, (*value).to_string());
         }
         bs.snapshot()
+    }
+
+    #[test]
+    fn text_frame_fits_panel() {
+        let f = text_frame("one\ntwo");
+        match &f.lines[0] {
+            Line::Full(t) => assert_eq!(t, "one"),
+            other => panic!("expected full line, got {:?}", other),
+        }
+        match &f.lines[1] {
+            Line::Full(t) => assert_eq!(t, "two"),
+            other => panic!("expected full line, got {:?}", other),
+        }
+        match &f.lines[ROWS - 1] {
+            Line::Full(t) => assert_eq!(t, ""),
+            other => panic!("expected empty line, got {:?}", other),
+        }
+        assert_eq!(f.icon, None);
+        // More lines than rows: the extras are ignored, no panic.
+        let f = text_frame("a\nb\nc\nd\ne\nf");
+        assert_eq!(f.lines.len(), ROWS);
     }
 
     #[test]

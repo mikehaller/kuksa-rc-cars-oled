@@ -171,9 +171,8 @@ impl State {
 }
 
 /// Spawn the background client thread.  Returns immediately; the thread
-/// reconnects forever until the process exits.  With `list`, every signal
-/// path from the metadata catalog is printed once (debug).
-pub fn spawn(state: BrokerState, endpoint: String, token: Option<String>, list: bool) {
+/// reconnects forever until the process exits.
+pub fn spawn(state: BrokerState, endpoint: String, token: Option<String>) {
     std::thread::Builder::new()
         .name("kuksa-broker".to_string())
         .spawn(move || {
@@ -181,14 +180,14 @@ pub fn spawn(state: BrokerState, endpoint: String, token: Option<String>, list: 
                 .enable_all()
                 .build()
                 .expect("tokio runtime");
-            rt.block_on(client_loop(state, endpoint, token, list));
+            rt.block_on(client_loop(state, endpoint, token));
         })
         .expect("spawn kuksa-broker thread");
 }
 
-async fn client_loop(state: BrokerState, endpoint: String, token: Option<String>, list: bool) {
+async fn client_loop(state: BrokerState, endpoint: String, token: Option<String>) {
     loop {
-        if let Err(e) = run_once(&state, &endpoint, token.as_deref(), list).await {
+        if let Err(e) = run_once(&state, &endpoint, token.as_deref()).await {
             eprintln!("kuksa-broker: {} — reconnecting in {}s", e, RETRY.as_secs());
         }
         tokio::time::sleep(RETRY).await;
@@ -200,12 +199,7 @@ type BoxErr = Box<dyn Error + Send + Sync>;
 /// One connection attempt: server info, metadata, then the update
 /// subscription.  Returns on error or when the subscription closes; the
 /// caller reconnects.
-async fn run_once(
-    state: &BrokerState,
-    endpoint: &str,
-    token: Option<&str>,
-    list: bool,
-) -> Result<(), BoxErr> {
+async fn run_once(state: &BrokerState, endpoint: &str, token: Option<&str>) -> Result<(), BoxErr> {
     let channel = Channel::from_shared(endpoint.to_string())?
         .connect()
         .await?;
@@ -218,11 +212,6 @@ async fn run_once(
     // Metadata catalog: count signals and actuators, collect paths.
     let (signals, actors, paths) = fetch_metadata(&mut client, token).await?;
     state.set_counts(signals, actors);
-    if list {
-        for p in &paths {
-            println!("{}", p);
-        }
-    }
     state.set_connected(true);
 
     // Provider version: read once via Get (the subscription keeps it fresh
@@ -300,6 +289,50 @@ async fn run_once(
             }
         }
     }
+}
+
+/// Result of a one-shot broker connection (no subscription).
+pub struct CatalogInfo {
+    pub server_name: String,
+    pub server_version: String,
+    /// All signal paths from the metadata catalog.
+    pub paths: Vec<String>,
+}
+
+/// One-shot connection: server info + catalog paths, no subscription.
+/// Used by the `signals` and `check` commands.  `Err` message on failure
+/// or timeout.
+pub fn fetch_catalog(
+    endpoint: &str,
+    token: Option<&str>,
+    timeout: Duration,
+) -> Result<CatalogInfo, String> {
+    let endpoint = endpoint.to_string();
+    let token = token.map(|s| s.to_string());
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|e| e.to_string())?;
+    rt.block_on(async move {
+        tokio::time::timeout(timeout, fetch_catalog_async(&endpoint, token.as_deref()))
+            .await
+            .map_err(|_| format!("connection to {} timed out", endpoint))?
+            .map_err(|e| e.to_string())
+    })
+}
+
+async fn fetch_catalog_async(endpoint: &str, token: Option<&str>) -> Result<CatalogInfo, BoxErr> {
+    let channel = Channel::from_shared(endpoint.to_string())?
+        .connect()
+        .await?;
+    let mut client = ValClient::new(channel);
+    let (name, version) = fetch_server_info(&mut client, token).await?;
+    let (_signals, _actors, paths) = fetch_metadata(&mut client, token).await?;
+    Ok(CatalogInfo {
+        server_name: name,
+        server_version: version,
+        paths,
+    })
 }
 
 /// `GetServerInfo` → (name, version).
@@ -749,7 +782,7 @@ mod server_tests {
         let state = BrokerState::new();
         // The subscription stream ends right after the initial burst, so
         // run_once returns an error — the state is what we assert.
-        let result = run_once(&state, &format!("http://127.0.0.1:{}", port), None, false).await;
+        let result = run_once(&state, &format!("http://127.0.0.1:{}", port), None).await;
         assert!(result.is_err(), "subscription closed -> expected error");
 
         let s = state.snapshot();

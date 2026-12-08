@@ -46,27 +46,37 @@ Cross-compile a static aarch64 binary into `dist/` using Docker:
 ## Usage
 
 ```text
-kuksa-oled-display [OPTIONS]
+kuksa-oled-display [OPTIONS] <COMMAND>
 
+Commands:
+  serve      run until SIGINT/SIGTERM, rotating pages on the OLED
+  check      validate config, hardware and broker connectivity, then exit
+  dump       render one page and write it to an image file
+  signals    list all VSS signal paths from the databroker catalog
+  once       render a single page (--page) or text (--text), then exit
+  clear      turn all OLED pixels off, then exit
+
+Options:
   --broker <uri>         Kuksa Databroker endpoint (default: http://127.0.0.1:55555)
   --token <file>         JWT file sent as the auth-token header
   --bus <n>              I²C bus (default: 1)
   --oled-addr <0xaddr>   SSD1306 I²C address (default: 0x3C)
-  --interval <secs>      refresh interval in seconds (default: 1.0)
-  --once                 render one frame and exit
-  --dump <file.ppm>      write one PPM frame instead of using the panel
-  --stats <secs>         observe the broker for <secs> and print the state
-  --list                 print every signal path from the catalog
-  --page-secs <secs>     page rotation period (default 5.0; 0 disables rotation)
-  --page <name>          force one page: 'kuksa' or 'system'
+  --page <name>          page to render: 'kuksa' or 'system'
+                         (serve: pin one page; once: required)
+  --text <lines>         (once) render these text lines, '\n' separates
+  --outfile <file>       (dump) output image file (PPM)
+  --interval <secs>      (serve) refresh interval in seconds (default: 1.0)
+  --page-secs <secs>     (serve) page rotation period (default 5.0; 0 disables rotation)
+  --version              print version and exit
   -h, --help             this text
 ```
 
-On exit (SIGINT/SIGTERM) the panel is cleared.
+Running without a command prints the help text.  On exit (SIGINT/SIGTERM)
+`serve` clears the panel.
 
-Without I²C hardware you can still develop and debug: `--dump frame.ppm`
-renders a frame to a PPM file and `--stats` prints the broker state to
-stdout.
+Without I²C hardware you can still develop and debug: `dump --outfile
+frame.ppm` renders a frame to a PPM file and `signals` lists all catalog
+signal paths.
 
 ## Deployment
 
@@ -80,7 +90,7 @@ Description=Kuksa OLED status display
 After=network-online.target
 
 [Service]
-ExecStart=/usr/local/bin/kuksa-oled-display --broker http://127.0.0.1:55555
+ExecStart=/usr/local/bin/kuksa-oled-display serve --broker http://127.0.0.1:55555
 Restart=always
 User=<user>
 SupplementaryGroups=i2c

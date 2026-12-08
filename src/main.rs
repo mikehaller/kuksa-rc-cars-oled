@@ -1,32 +1,30 @@
 // SPDX-License-Identifier: Apache-2.0
 //! kuksa-oled-display — SSD1306 OLED status client (Kuksa Databroker).
 //!
-//! Shows live values from the Kuksa Databroker (VAL v2 gRPC) and rotates
-//! between two pages every 5 seconds:
+//! Subcommands:
 //!
-//!   Page 1 (KuKa):   broker/provider versions, signal counts, update rate
-//!   Page 2 (System): CPU/GPU/RAM/DSK load, power mode, module power,
-//!                    battery voltage, charging indicator, IP address
+//!   serve    render pages on the OLED until SIGINT/SIGTERM
+//!   check    validate config, hardware and broker connectivity, then exit
+//!   dump     render one page and write it to an image file
+//!   signals  list all VSS signal paths from the databroker catalog
+//!   once     render a single page (--page) or static text (--text), then exit
+//!   clear    turn all OLED pixels off, then exit
 //!
-//! System-page values come from VSS signals already published through the
-//! existing subscription (Utilization.CPU/GPU/Memory, Storage.FreePercent,
-//! Power.Mode, Resources.Power, TractionBattery.*, Connectivity.*).
-//!
-//! Top-right icon blinks: check mark while connected, warning triangle
-//! (with "!") while the connection is down.
+//! Running without a command prints `--help`.
 //!
 //! Usage examples:
 //!
-//!   kuksa-oled-display                          # broker on 127.0.0.1:55555
-//!   kuksa-oled-display --broker 10.0.0.5:8090   # remote broker
-//!   kuksa-oled-display --token jwt.txt          # JWT auth (auth-token header)
-//!   kuksa-oled-display --dump frame.ppm         # one frame to a PPM file
+//!   kuksa-oled-display serve                          # default: 127.0.0.1:55555
+//!   kuksa-oled-display serve --broker 10.0.0.5:8090   # remote broker
+//!   kuksa-oled-display serve --token jwt.txt          # JWT auth (auth-token header)
+//!   kuksa-oled-display dump --outfile frame.ppm       # one frame to a PPM file
+//!   kuksa-oled-display once --text "Hello\nWorld"     # static text on the panel
 //!
-//! Exit: SIGINT/SIGTERM clears the panel before quitting.
+//! Exit: SIGINT/SIGTERM clears the panel before quitting (`serve`).
 
 use std::io;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use kuksa_oled_display::broker::{self, BrokerState};
 use kuksa_oled_display::i2c::I2cBus;
@@ -49,37 +47,71 @@ fn install_signal_handlers() {
     }
 }
 
-use pages::{
-    DEFAULT_BROKER, P_CPU, P_DSK, P_GPU, P_IBAT, P_IP, P_MODE, P_NET, P_POWER, P_RAM, P_VBAT,
-};
+use pages::DEFAULT_BROKER;
 
-#[derive(Debug)]
-struct Args {
-    bus: u32,
-    oled_addr: u16,
-    interval: f64,
-    broker: String,
-    token: Option<String>,
-    once: bool,
-    dump: Option<String>,
-    /// Debug: observe the broker for N seconds, print the state, exit.
-    stats: Option<f64>,
-    /// Debug: print every signal path from the metadata catalog.
-    list: bool,
-    /// Page rotation period in seconds (0 disables rotation).
-    page_secs: f64,
-    /// Force a single page ("kuksa" or "system"), disables rotation.
-    page: Option<Page>,
+/// What the program should do.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Command {
+    /// Run until SIGINT/SIGTERM, rotating pages on the OLED.
+    Serve,
+    /// Validate config, hardware and broker connectivity, then exit.
+    Check,
+    /// Render one page and write it to an image file.
+    Dump,
+    /// List all VSS signal paths from the databroker catalog.
+    Signals,
+    /// Render a single page (--page) or static text (--text), then exit.
+    Once,
+    /// Turn all OLED pixels off, then exit.
+    Clear,
 }
 
-fn parse_args() -> Args {
-    let argv: Vec<String> = std::env::args().skip(1).collect();
-    if argv.iter().any(|a| a == "-h" || a == "--help") {
-        print_help();
-        std::process::exit(0);
+impl Command {
+    fn parse(name: &str) -> Option<Command> {
+        match name {
+            "serve" => Some(Command::Serve),
+            "check" => Some(Command::Check),
+            "dump" => Some(Command::Dump),
+            "signals" => Some(Command::Signals),
+            "once" => Some(Command::Once),
+            "clear" => Some(Command::Clear),
+            _ => None,
+        }
     }
+}
+
+/// Parsed command line.
+#[derive(Debug, PartialEq)]
+struct Cli {
+    command: Command,
+    broker: String,
+    token: Option<String>,
+    bus: u32,
+    oled_addr: u16,
+    /// `serve` only: refresh interval in seconds.
+    interval: f64,
+    /// `serve` only: page rotation period in seconds (0 disables).
+    page_secs: f64,
+    /// Page selection: `serve` pins one page, `once` requires it.
+    page: Option<Page>,
+    /// `once` only: static text lines to render.
+    text: Option<String>,
+    /// `dump` only: output image file.
+    outfile: Option<String>,
+}
+
+/// Outcome of parsing: either a full command line, or `--help`/`--version`.
+#[derive(Debug, PartialEq)]
+enum ParseResult {
+    Cli(Cli),
+    Help,
+    Version,
+}
+
+fn parse_args() -> ParseResult {
+    let argv: Vec<String> = std::env::args().skip(1).collect();
     match parse(&argv) {
-        Ok(args) => args,
+        Ok(result) => result,
         Err(msg) => {
             eprintln!("error: {} (try --help)", msg);
             std::process::exit(2);
@@ -88,21 +120,68 @@ fn parse_args() -> Args {
 }
 
 /// Parse the command line; returns `Err(message)` on invalid input.
-fn parse(argv: &[String]) -> Result<Args, String> {
-    let mut args = Args {
+fn parse(argv: &[String]) -> Result<ParseResult, String> {
+    if argv.iter().any(|a| a == "-h" || a == "--help") {
+        return Ok(ParseResult::Help);
+    }
+    if argv.iter().any(|a| a == "--version" || a == "-V") {
+        return Ok(ParseResult::Version);
+    }
+
+    // First pass: find the subcommand (the first positional argument).
+    let mut command: Option<Command> = None;
+    let mut positional_seen = false;
+    let mut i = 0;
+    while i < argv.len() {
+        let arg = argv[i].as_str();
+        if arg.starts_with('-') {
+            // Options that take a value consume the next argument.
+            if matches!(
+                arg,
+                "--broker"
+                    | "--token"
+                    | "--bus"
+                    | "--oled-addr"
+                    | "--interval"
+                    | "--page-secs"
+                    | "--page"
+                    | "--text"
+                    | "--outfile"
+            ) {
+                i += 1;
+            } else if !matches!(arg, "-h" | "--help" | "-V" | "--version") {
+                return Err(format!("unknown argument '{}'", arg));
+            }
+        } else if command.is_none() && !positional_seen {
+            command = Command::parse(arg);
+            positional_seen = true;
+            if command.is_none() {
+                return Err(format!("unknown command '{}'", arg));
+            }
+        } else {
+            return Err(format!("unexpected argument '{}'", arg));
+        }
+        i += 1;
+    }
+    let command = match command {
+        // No command on the command line: call --help.
+        None => return Ok(ParseResult::Help),
+        Some(c) => c,
+    };
+
+    let mut cli = Cli {
+        command,
+        broker: DEFAULT_BROKER.to_string(),
+        token: None,
         bus: 1,
         oled_addr: DEFAULT_OLED_ADDR,
         interval: 1.0,
-        broker: DEFAULT_BROKER.to_string(),
-        token: None,
-        once: false,
-        dump: None,
-        stats: None,
-        list: false,
         page_secs: 5.0,
         page: None,
+        text: None,
+        outfile: None,
     };
-    let mut i = 0;
+    i = 0;
     while i < argv.len() {
         let arg = argv[i].as_str();
         let mut next = |name: &str, fail: &mut Option<String>| -> Option<String> {
@@ -116,40 +195,39 @@ fn parse(argv: &[String]) -> Result<Args, String> {
         };
         let mut fail: Option<String> = None;
         match arg {
+            "-h" | "--help" | "--version" | "-V" => {} // handled above
+            "--broker" => cli.broker = next("--broker", &mut fail).unwrap_or(cli.broker),
+            "--token" => cli.token = next("--token", &mut fail),
             "--bus" => {
-                args.bus = next("--bus", &mut fail)
+                cli.bus = next("--bus", &mut fail)
                     .and_then(|v| v.parse().ok())
-                    .unwrap_or(args.bus)
+                    .unwrap_or(cli.bus)
             }
             "--oled-addr" => {
-                args.oled_addr = next("--oled-addr", &mut fail)
+                cli.oled_addr = next("--oled-addr", &mut fail)
                     .and_then(|v| u16::from_str_radix(v.trim_start_matches("0x"), 16).ok())
-                    .unwrap_or(args.oled_addr)
+                    .unwrap_or(cli.oled_addr)
             }
             "--interval" => {
-                args.interval = next("--interval", &mut fail)
+                if cli.command != Command::Serve {
+                    return Err("--interval is only valid for 'serve'".to_string());
+                }
+                cli.interval = next("--interval", &mut fail)
                     .and_then(|v| v.parse().ok())
                     .filter(|v| *v > 0.0)
-                    .unwrap_or(args.interval)
+                    .unwrap_or(cli.interval)
             }
-            "--broker" => args.broker = next("--broker", &mut fail).unwrap_or(args.broker),
-            "--token" => args.token = next("--token", &mut fail),
-            "--stats" => {
-                args.stats = next("--stats", &mut fail)
-                    .and_then(|v| v.parse().ok())
-                    .filter(|v| *v > 0.0)
-            }
-            "--once" => args.once = true,
-            "--dump" => args.dump = next("--dump", &mut fail),
-            "--list" => args.list = true,
             "--page-secs" => {
-                args.page_secs = next("--page-secs", &mut fail)
+                if cli.command != Command::Serve {
+                    return Err("--page-secs is only valid for 'serve'".to_string());
+                }
+                cli.page_secs = next("--page-secs", &mut fail)
                     .and_then(|v| v.parse().ok())
                     .filter(|v| *v >= 0.0)
-                    .unwrap_or(args.page_secs)
+                    .unwrap_or(cli.page_secs)
             }
             "--page" => {
-                args.page = match next("--page", &mut fail).as_deref().and_then(Page::parse) {
+                cli.page = match next("--page", &mut fail).as_deref().and_then(Page::parse) {
                     Some(page) => Some(page),
                     None => {
                         fail = Some("--page expects 'kuksa' or 'system'".to_string());
@@ -157,6 +235,14 @@ fn parse(argv: &[String]) -> Result<Args, String> {
                     }
                 };
             }
+            "--text" => cli.text = next("--text", &mut fail),
+            "--outfile" => {
+                if cli.command != Command::Dump {
+                    return Err("--outfile is only valid for 'dump'".to_string());
+                }
+                cli.outfile = next("--outfile", &mut fail);
+            }
+            other if !other.starts_with('-') => {} // the command itself
             other => fail = Some(format!("unknown argument '{}'", other)),
         }
         if let Some(msg) = fail {
@@ -164,16 +250,38 @@ fn parse(argv: &[String]) -> Result<Args, String> {
         }
         i += 1;
     }
-    // Broker endpoint must be a URI for tonic.
-    if !args.broker.starts_with("http://") && !args.broker.starts_with("https://") {
-        args.broker = format!("http://{}", args.broker);
+
+    // Command-specific requirements.
+    match cli.command {
+        Command::Once if cli.page.is_none() && cli.text.is_none() => {
+            return Err("'once' requires --page <name> or --text <lines>".to_string())
+        }
+        Command::Dump if cli.outfile.is_none() => {
+            return Err("'dump' requires --outfile <file>".to_string())
+        }
+        _ => {}
     }
-    Ok(args)
+
+    // Broker endpoint must be a URI for tonic.
+    if !cli.broker.starts_with("http://") && !cli.broker.starts_with("https://") {
+        cli.broker = format!("http://{}", cli.broker);
+    }
+    Ok(ParseResult::Cli(cli))
 }
 
 fn print_help() {
     println!(
         "kuksa-oled-display {} — SSD1306 OLED client for the Kuksa Databroker\n\
+         \n\
+         Usage: kuksa-oled-display [OPTIONS] <COMMAND>\n\
+         \n\
+         Commands:\n\
+         \x20 serve      run until SIGINT/SIGTERM, rotating pages on the OLED\n\
+         \x20 check      validate config, hardware and broker connectivity, then exit\n\
+         \x20 dump       render one page and write it to an image file\n\
+         \x20 signals    list all VSS signal paths from the databroker catalog\n\
+         \x20 once       render a single page (--page) or text (--text), then exit\n\
+         \x20 clear      turn all OLED pixels off, then exit\n\
          \n\
          Options:\n\
          \x20 --broker URI         Kuksa Databroker gRPC endpoint\n\
@@ -181,119 +289,191 @@ fn print_help() {
          \x20 --token FILE         JWT file sent as the auth-token header\n\
          \x20 --bus N              I2C bus for the OLED (default 1)\n\
          \x20 --oled-addr 0xADDR   SSD1306 address (default 0x3c)\n\
-         \x20 --interval SECS      refresh interval (default 1.0)\n\
-         \x20 --once               render one frame and exit\n\
-         \x20 --dump FILE.PPM      write one PPM frame instead of using the panel\n\
-         \x20 --stats SECS         observe the broker for SECS and print the state\n\
-         \x20 --list               print every signal path from the catalog\n\
-         \x20 --page-secs SECS     page rotation period (default 5.0, 0 = off)\n\
-         \x20 --page NAME          force one page: 'kuksa' or 'system'\n\
+         \x20 --page NAME          page to render: 'kuksa' or 'system'\n\
+         \x20                        (serve: pin one page; once: required)\n\
+         \x20 --text LINES         (once) render these text lines, '\\n' separates\n\
+         \x20 --outfile FILE       (dump) output image file (PPM)\n\
+         \x20 --interval SECS      (serve) refresh interval (default 1.0)\n\
+         \x20 --page-secs SECS     (serve) page rotation period (default 5.0, 0 = off)\n\
+         \x20 --version            print version and exit\n\
          \x20 -h, --help           this text\n",
         env!("CARGO_PKG_VERSION")
     );
 }
 
 fn main() {
-    let args = parse_args();
-    install_signal_handlers();
-
-    // Background gRPC client keeps the shared state fresh.
-    let state = BrokerState::new();
-    broker::spawn(
-        state.clone(),
-        args.broker.clone(),
-        args.token.clone(),
-        args.list,
-    );
-
-    // ---- debug path: observe the broker, print the state, no panel ----
-    if let Some(secs) = args.stats {
-        std::thread::sleep(Duration::from_secs_f64(secs));
-        print_stats(&state.snapshot(), secs);
-        return;
+    match parse_args() {
+        ParseResult::Help => {
+            print_help();
+            std::process::exit(0);
+        }
+        ParseResult::Version => {
+            println!("kuksa-oled-display {}", env!("CARGO_PKG_VERSION"));
+            std::process::exit(0);
+        }
+        ParseResult::Cli(cli) => match cli.command {
+            Command::Serve => cmd_serve(&cli),
+            Command::Check => std::process::exit(cmd_check(&cli)),
+            Command::Dump => cmd_dump(&cli),
+            Command::Signals => std::process::exit(cmd_signals(&cli)),
+            Command::Once => cmd_once(&cli),
+            Command::Clear => cmd_clear(&cli),
+        },
     }
+}
 
-    // ---- debug path: single frame to a PPM file, no hardware needed ----
-    if let Some(path) = args.dump.clone() {
-        // Wait for the connection plus a warm-up second so the rate line
-        // shows a real per-second value, then render whatever we have.
-        std::thread::sleep(Duration::from_secs(2));
-        let page = args.page.unwrap_or(Page::Kuksa);
-        let first = state.snapshot();
-        std::thread::sleep(Duration::from_secs(1));
-        let second = state.snapshot();
-        let rate = second.updates.wrapping_sub(first.updates);
-        dump_frame(&second, &path, page, rate);
-        return;
-    }
-
-    // ---- normal path: drive the SSD1306 ----
-    let interval = Duration::from_secs_f64(args.interval);
-    let bus = I2cBus::open(args.bus).unwrap_or_else(|e| {
+/// Open the I2C bus and initialize the SSD1306 panel.
+fn open_panel(cli: &Cli) -> Ssd1306<I2cBus> {
+    let bus = I2cBus::open(cli.bus).unwrap_or_else(|e| {
         panic!(
-            "cannot open /dev/i2c-{}: {} (use --dump for a debug frame)",
-            args.bus, e
+            "cannot open /dev/i2c-{}: {} (use 'dump' for a debug frame)",
+            cli.bus, e
         )
     });
-    let panel =
-        Ssd1306::new(bus, args.oled_addr).unwrap_or_else(|e| panic!("SSD1306 init failed: {}", e));
+    Ssd1306::new(bus, cli.oled_addr).unwrap_or_else(|e| panic!("SSD1306 init failed: {}", e))
+}
 
+/// Spawn the background broker client and wait for the first data.
+fn spawn_broker(cli: &Cli) -> BrokerState {
+    let state = BrokerState::new();
+    broker::spawn(state.clone(), cli.broker.clone(), cli.token.clone());
+    state
+}
+
+/// Wait until the broker reports a connection (bounded), then take a
+/// snapshot one second later so the update rate shows a real value.
+fn broker_snapshot(state: &BrokerState) -> (broker::State, u64) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < deadline && !state.snapshot().connected {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let first = state.snapshot();
+    std::thread::sleep(Duration::from_secs(1));
+    let second = state.snapshot();
+    let rate = second.updates.wrapping_sub(first.updates);
+    (second, rate)
+}
+
+/// `serve`: render pages on the OLED until SIGINT/SIGTERM.
+fn cmd_serve(cli: &Cli) {
+    install_signal_handlers();
+    let state = spawn_broker(cli);
+    let interval = Duration::from_secs_f64(cli.interval);
+    let panel = open_panel(cli);
     render_loop(
         &state,
         &panel,
         interval,
-        args.page_secs,
-        args.page,
-        args.once,
+        cli.page_secs,
+        cli.page,
+        false,
         &STOP,
     );
 }
 
-/// `--stats`: print a snapshot of the broker state to stdout.
-fn print_stats(s: &broker::State, secs: f64) {
+/// `check`: validate config, hardware and broker connectivity.
+/// Returns the process exit code (0 = everything OK).
+fn cmd_check(cli: &Cli) -> i32 {
+    let mut ok = true;
+
+    println!("config:");
+    println!("  broker:      {}", cli.broker);
     println!(
-        "broker:    {} {}",
-        s.server_name.as_deref().unwrap_or("(no connection)"),
-        s.server_version.as_deref().unwrap_or("")
+        "  token:       {}",
+        cli.token.as_deref().unwrap_or("(none)")
     );
-    println!("connected: {}", s.connected);
-    println!(
-        "provider:  {}",
-        s.provider_version.as_deref().unwrap_or("?")
-    );
-    println!("signals:   {}", s.signals);
-    println!("actors:    {}", s.actors);
-    println!(
-        "updates:   {} total, {:.1}/s over {:.1}s",
-        s.updates,
-        s.updates as f64 / secs,
-        secs
-    );
-    for (name, path) in [
-        ("cpu", P_CPU),
-        ("gpu", P_GPU),
-        ("ram", P_RAM),
-        ("dsk_free", P_DSK),
-        ("mode", P_MODE),
-        ("power", P_POWER),
-        ("vbatt", P_VBAT),
-        ("ibatt", P_IBAT),
-        ("net", P_NET),
-        ("ip", P_IP),
-    ] {
-        println!(
-            "{:<10} {}",
-            format!("{}:", name),
-            s.value(path).unwrap_or("?")
-        );
+    println!("  i2c bus:     {}", cli.bus);
+    println!("  oled addr:   0x{:02x}", cli.oled_addr);
+    println!("  interval:    {:.1}s", cli.interval);
+    println!("  page secs:   {:.1}", cli.page_secs);
+
+    print!("hardware:    ");
+    match I2cBus::open(cli.bus).and_then(|bus| Ssd1306::new(bus, cli.oled_addr)) {
+        Ok(_) => println!(
+            "OK (SSD1306 at 0x{:02x} on /dev/i2c-{})",
+            cli.oled_addr, cli.bus
+        ),
+        Err(e) => {
+            println!("FAIL ({})", e);
+            ok = false;
+        }
+    }
+
+    print!("broker:      ");
+    match broker::fetch_catalog(&cli.broker, cli.token.as_deref(), Duration::from_secs(3)) {
+        Ok(info) => println!(
+            "OK ({} {}, {} signals)",
+            info.server_name,
+            info.server_version,
+            info.paths.len()
+        ),
+        Err(e) => {
+            println!("FAIL ({})", e);
+            ok = false;
+        }
+    }
+
+    if ok {
+        println!("all checks passed");
+        0
+    } else {
+        println!("checks failed");
+        1
     }
 }
 
-/// `--dump`: render one frame and write it as a PPM file.
-fn dump_frame(state: &broker::State, path: &str, page: Page, rate: u64) {
-    let frame = render(&pages::frame(page, state, rate, true, true));
-    std::fs::write(path, frame.to_ppm()).unwrap_or_else(|e| panic!("cannot write {}: {}", path, e));
+/// `dump`: render one page and write it to `--outfile` (PPM).
+fn cmd_dump(cli: &Cli) {
+    let path = cli.outfile.clone().expect("validated by parse");
+    let state = spawn_broker(cli);
+    let (snapshot, rate) = broker_snapshot(&state);
+    let page = cli.page.unwrap_or(Page::Kuksa);
+    let frame = render(&pages::frame(page, &snapshot, rate, true, true));
+    std::fs::write(&path, frame.to_ppm())
+        .unwrap_or_else(|e| panic!("cannot write {}: {}", path, e));
     eprintln!("wrote {} (page {:?})", path, page);
+}
+
+/// `signals`: list all VSS signal paths from the databroker catalog.
+fn cmd_signals(cli: &Cli) -> i32 {
+    match broker::fetch_catalog(&cli.broker, cli.token.as_deref(), Duration::from_secs(10)) {
+        Ok(info) => {
+            for path in info.paths {
+                println!("{}", path);
+            }
+            0
+        }
+        Err(e) => {
+            eprintln!("error: cannot list signals: {}", e);
+            1
+        }
+    }
+}
+
+/// `once`: render a single page or static text and exit.
+fn cmd_once(cli: &Cli) {
+    let frame = match &cli.text {
+        Some(text) => pages::text_frame(text),
+        None => {
+            let state = spawn_broker(cli);
+            let (snapshot, rate) = broker_snapshot(&state);
+            let page = cli.page.expect("validated by parse");
+            pages::frame(page, &snapshot, rate, true, true)
+        }
+    };
+    let framebuffer = render(&frame);
+    let panel = open_panel(cli);
+    if let Err(e) = Ssd1306::write_frame(&panel, &framebuffer.0) {
+        eprintln!("OLED write failed: {}", e);
+    }
+}
+
+/// `clear`: turn all OLED pixels off and exit.
+fn cmd_clear(cli: &Cli) {
+    let panel = open_panel(cli);
+    if let Err(e) = Ssd1306::clear(&panel) {
+        eprintln!("OLED clear failed: {}", e);
+    }
 }
 
 /// Anything that can display a frame (real panel or mock in tests).
@@ -326,13 +506,13 @@ fn render_loop<P: Panel>(
     let mut last_updates = 0u64;
     let mut frame_no = 0u64;
     let mut page = pinned.unwrap_or(Page::Kuksa);
-    let mut page_start = std::time::Instant::now();
+    let mut page_start = Instant::now();
 
     while !stop.load(Ordering::Relaxed) {
         // Page rotation (unless pinned via --page or disabled).
         if pinned.is_none() && page_secs > 0.0 && page_start.elapsed().as_secs_f64() >= page_secs {
             page = page.other();
-            page_start = std::time::Instant::now();
+            page_start = Instant::now();
         }
         let snapshot = state.snapshot();
         let rate = snapshot.updates.wrapping_sub(last_updates);
@@ -365,25 +545,48 @@ fn render_loop<P: Panel>(
 mod tests {
     use super::*;
 
-    fn args(list: &[&str]) -> Result<Args, String> {
+    fn parse_ok(list: &[&str]) -> Cli {
+        match parse(&list.iter().map(|s| s.to_string()).collect::<Vec<_>>()) {
+            Ok(ParseResult::Cli(cli)) => cli,
+            Ok(other) => panic!("expected Cli, got {:?}", other),
+            Err(msg) => panic!("unexpected error: {}", msg),
+        }
+    }
+
+    fn args(list: &[&str]) -> Result<ParseResult, String> {
         parse(&list.iter().map(|s| s.to_string()).collect::<Vec<_>>())
     }
 
     #[test]
+    fn no_command_is_help() {
+        assert_eq!(args(&[]), Ok(ParseResult::Help));
+        assert_eq!(args(&["--broker", "x"]), Ok(ParseResult::Help));
+    }
+
+    #[test]
+    fn help_and_version() {
+        assert_eq!(args(&["--help"]), Ok(ParseResult::Help));
+        assert_eq!(args(&["-h"]), Ok(ParseResult::Help));
+        assert_eq!(args(&["--version"]), Ok(ParseResult::Version));
+        assert_eq!(args(&["-V"]), Ok(ParseResult::Version));
+    }
+
+    #[test]
     fn defaults() {
-        let a = args(&[]).unwrap();
+        let a = parse_ok(&["serve"]);
         assert_eq!(a.bus, 1);
         assert_eq!(a.oled_addr, DEFAULT_OLED_ADDR);
         assert_eq!(a.interval, 1.0);
         assert_eq!(a.broker, DEFAULT_BROKER);
         assert_eq!(a.page_secs, 5.0);
         assert_eq!(a.page, None);
-        assert!(!a.once && !a.list);
+        assert_eq!(a.command, Command::Serve);
     }
 
     #[test]
     fn all_options() {
-        let a = args(&[
+        let a = parse_ok(&[
+            "serve",
             "--bus",
             "3",
             "--oled-addr",
@@ -398,10 +601,7 @@ mod tests {
             "0",
             "--page",
             "system",
-            "--once",
-            "--list",
-        ])
-        .unwrap();
+        ]);
         assert_eq!(a.bus, 3);
         assert_eq!(a.oled_addr, 0x3d);
         assert_eq!(a.interval, 2.5);
@@ -409,34 +609,93 @@ mod tests {
         assert_eq!(a.token.as_deref(), Some("jwt.txt"));
         assert_eq!(a.page_secs, 0.0);
         assert_eq!(a.page, Some(Page::System));
-        assert!(a.once && a.list);
     }
 
     #[test]
-    fn broker_uri_kept() {
-        let a = args(&["--broker", "https://broker.example:443"]).unwrap();
-        assert_eq!(a.broker, "https://broker.example:443");
+    fn commands_parse() {
+        // Each command gets its required arguments.
+        for (argv, cmd) in [
+            (vec!["serve"], Command::Serve),
+            (vec!["check"], Command::Check),
+            (vec!["dump", "--outfile", "x.ppm"], Command::Dump),
+            (vec!["signals"], Command::Signals),
+            (vec!["once", "--page", "kuksa"], Command::Once),
+            (vec!["clear"], Command::Clear),
+        ] {
+            assert_eq!(parse_ok(&argv).command, cmd);
+        }
     }
 
     #[test]
-    fn unknown_argument_fails() {
+    fn unknown_command_fails() {
+        assert!(parse(&["bogus".to_string()]).is_err());
         assert!(args(&["--nope"]).is_err());
     }
 
     #[test]
     fn missing_value_fails() {
-        assert!(args(&["--bus"]).is_err());
+        assert!(parse(&["serve".to_string(), "--bus".to_string()]).is_err());
     }
 
     #[test]
     fn bad_page_fails() {
-        assert!(args(&["--page", "bogus"]).is_err());
+        assert!(parse(&[
+            "once".to_string(),
+            "--page".to_string(),
+            "bogus".to_string()
+        ])
+        .is_err());
     }
 
     #[test]
     fn invalid_interval_falls_back_to_default() {
-        let a = args(&["--interval", "-1"]).unwrap();
+        let a = parse_ok(&["serve", "--interval", "-1"]);
         assert_eq!(a.interval, 1.0);
+    }
+
+    #[test]
+    fn serve_only_options_rejected_elsewhere() {
+        assert!(parse(&[
+            "once".to_string(),
+            "--page".to_string(),
+            "kuksa".to_string(),
+            "--interval".to_string(),
+            "2".to_string()
+        ])
+        .is_err());
+        assert!(parse(&[
+            "once".to_string(),
+            "--page".to_string(),
+            "kuksa".to_string(),
+            "--page-secs".to_string(),
+            "2".to_string()
+        ])
+        .is_err());
+        assert!(parse(&[
+            "signals".to_string(),
+            "--outfile".to_string(),
+            "x".to_string()
+        ])
+        .is_err());
+    }
+
+    #[test]
+    fn once_requires_page_or_text() {
+        assert!(parse(&["once".to_string()]).is_err());
+        assert!(parse_ok(&["once", "--page", "kuksa"]).page.is_some());
+        assert!(parse_ok(&["once", "--text", "hi"]).text.is_some());
+    }
+
+    #[test]
+    fn dump_requires_outfile() {
+        assert!(parse(&["dump".to_string()]).is_err());
+        assert!(parse_ok(&["dump", "--outfile", "x.ppm"]).outfile.is_some());
+    }
+
+    #[test]
+    fn broker_uri_kept() {
+        let a = parse_ok(&["serve", "--broker", "https://broker.example:443"]);
+        assert_eq!(a.broker, "https://broker.example:443");
     }
 
     /// Mock panel that records every frame it receives.
@@ -488,30 +747,6 @@ mod tests {
         // Interval long enough that only the stop flag can end the loop.
         let frames = run_for(panel, 0.0, None, Duration::from_millis(20));
         assert!(!frames.is_empty(), "expected at least one frame");
-    }
-
-    #[test]
-    fn print_stats_runs() {
-        let bs = BrokerState::new();
-        bs.set_server("mock", "1.0");
-        bs.set_connected(true);
-        bs.add_updates(42);
-        bs.record_value(P_CPU, "10".to_string());
-        print_stats(&bs.snapshot(), 2.0);
-    }
-
-    #[test]
-    fn dump_frame_writes_ppm() {
-        let bs = BrokerState::new();
-        bs.set_server("mock", "1.0");
-        bs.set_connected(true);
-        let path = std::env::temp_dir().join("kuksa-oled-test-dump.ppm");
-        let path_str = path.to_str().unwrap().to_string();
-        dump_frame(&bs.snapshot(), &path_str, Page::Kuksa, 7);
-        let data = std::fs::read(&path).unwrap();
-        assert_eq!(&data[..6], b"P5\n128");
-        assert!(data.windows(2).any(|w| w == [255, 0]), "expected some ink");
-        std::fs::remove_file(&path).ok();
     }
 
     /// Render the frame the loop would produce for `page` in blink phase.

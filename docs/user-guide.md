@@ -24,10 +24,12 @@ dependencies.
 ## Running
 
 ```bash
-kuksa-oled-display                          # local broker, page 1
-kuksa-oled-display --broker 10.0.0.5:8090   # remote broker
-kuksa-oled-display --token jwt.txt          # with JWT authentication
+kuksa-oled-display serve                        # local broker, rotating pages
+kuksa-oled-display serve --broker 10.0.0.5:8090 # remote broker
+kuksa-oled-display serve --token jwt.txt        # with JWT authentication
 ```
+
+Running without a command prints the help text.
 
 The program connects to the Databroker, subscribes to all signals and
 starts rendering. Two pages rotate every 5 seconds:
@@ -62,23 +64,33 @@ blinking `*` appears on the system page.
 | `--token <file>` | — | JWT file sent as the `auth-token` header. |
 | `--bus <n>` | `1` | I²C bus number (`/dev/i2c-<n>`). |
 | `--oled-addr <0xaddr>` | `0x3C` | SSD1306 I²C address. |
-| `--interval <secs>` | `1.0` | Refresh interval. |
-| `--page-secs <secs>` | `5.0` | Page rotation period; `0` disables rotation. |
-| `--page <name>` | — | Pin one page: `kuksa` or `system`. |
-| `--once` | — | Render one frame and exit. |
-| `--dump <file.ppm>` | — | Write one PPM frame instead of using the panel. |
-| `--stats <secs>` | — | Print the broker state after `<secs>` and exit. |
-| `--list` | — | Print every signal path from the catalog. |
+| `--page <name>` | — | Page to render: `kuksa` or `system`. |
+| `--text <lines>` | — | `once` only: render these text lines (`\n` separates). |
+| `--outfile <file>` | — | `dump` only: output image file (PPM). |
+| `--interval <secs>` | `1.0` | `serve` only: refresh interval. |
+| `--page-secs <secs>` | `5.0` | `serve` only: rotation period; `0` = off. |
+| `--version` | — | Print version and exit. |
 | `-h`, `--help` | — | Show help. |
+
+## Commands
+
+| Command | Description |
+|---------|-------------|
+| `serve` | Run until SIGINT/SIGTERM, rotating pages on the OLED. |
+| `check` | Validate config, hardware and broker connectivity. |
+| `dump` | Render one page and write it to `--outfile` (PPM). |
+| `signals` | List all VSS signal paths from the databroker catalog. |
+| `once` | Render one page (`--page`) or text (`--text`), then exit. |
+| `clear` | Turn all OLED pixels off, then exit. |
 
 ## Running without hardware
 
 For development on a workstation without an OLED panel:
 
 ```bash
-cargo run -- --dump frame.ppm     # renders one frame to a PPM image
-cargo run -- --stats 5            # prints the broker state for 5 seconds
-cargo run -- --list               # lists all catalog signal paths
+cargo run -- dump --outfile frame.ppm   # renders one frame to a PPM image
+cargo run -- signals                    # lists all catalog signal paths
+cargo run -- check                      # validates config and hardware
 ```
 
 PPM files can be viewed with most image tools (e.g. `xdg-open`, or
@@ -94,7 +106,7 @@ Description=Kuksa OLED status display
 After=network-online.target
 
 [Service]
-ExecStart=/usr/local/bin/kuksa-oled-display --broker http://127.0.0.1:55555
+ExecStart=/usr/local/bin/kuksa-oled-display serve --broker http://127.0.0.1:55555
 Restart=always
 User=pi
 SupplementaryGroups=i2c
