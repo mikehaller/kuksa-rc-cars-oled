@@ -78,10 +78,10 @@ Built-in fonts: `dejavu-sans` (default), `tom-thumb`,
 so no font file is needed on the target.  `--font-name` and
 `--font-file` are mutually exclusive.  `--font-size` scales the font
 so the ink of the tallest ASCII glyph is exactly that many pixels.
-| `--renderer <name>` | `oled` | Output: `oled` or `console` (serve/once). |
+| `--renderer <name>` | `oled` | `oled`, `console` or `gif` (serve/once). |
 | `--page <name>` | — | Page to render: a `pages.yaml` name or a built-in one. |
 | `--text <lines>` | — | `once` only: render these text lines (`\n` separates). |
-| `--outfile <file>` | — | `dump` only: image file; PNG for `.png`, else PPM. |
+| `--outfile <file>` | — | Output file: dump image, or GIF target. |
 | `--interval <secs>` | `1.0` | `serve` only: refresh interval. |
 | `--page-secs <secs>` | `5.0` | `serve` only: rotation period; `0` = off. |
 | `--version` | — | Print version and exit. |
@@ -106,7 +106,7 @@ font:
   # name: spleen-5x8            # built-in font (default: dejavu-sans)
   # file: /path/to/MyFont.ttf   # runtime TTF (not combinable with name)
   size: 7.0                     # tallest ASCII glyph ink height in px
-# renderer: console             # frame output: oled (default) or console
+# renderer: gif                 # frame output: oled, console or gif
 serve:
   interval: 1.0
   page_secs: 5.0
@@ -173,9 +173,15 @@ For development on a workstation without an OLED panel:
 ```bash
 cargo run -- dump --outfile frame.ppm   # renders one frame to a PPM image
 cargo run -- once --page kuksa --renderer console   # ASCII art on stdout
+cargo run -- once --page kuksa --renderer gif --outfile page.gif
 cargo run -- signals                    # lists all catalog signal paths
 cargo run -- check                      # validates config and hardware
 ```
+
+GIF output records what the panel would show (white on black); the
+repository keeps reference GIFs in [tests/gifs/](../tests/gifs/) —
+regenerate them with `tests/generate-gifs.sh` (offline font samples)
+and `tests/integrationtest.sh` (live pages, needs Docker).
 
 PPM files can be viewed with most image tools (e.g. `xdg-open`); for
 editors and viewers that only know PNG, use a `.png` suffix on

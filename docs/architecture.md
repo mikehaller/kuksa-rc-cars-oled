@@ -55,8 +55,11 @@ Signal handling (SIGINT/SIGTERM) sets a stop flag; the panel is
 cleared on exit.
 
 Debug paths: the `dump` command writes a single frame as PPM or PNG
-(by file extension), `once --renderer console` prints ASCII art, and
-`signals` lists the catalog paths — all work without I²C hardware.
+(by file extension), `once --renderer console` prints ASCII art,
+`--renderer gif` records frames into an animated GIF (the `GifPanel`
+collects them in memory and `render::to_gif` encodes a two-colour
+palette GIF), and `signals` lists the catalog paths — all work without
+I²C hardware.
 
 ## render.rs + font.rs — framebuffer and text
 

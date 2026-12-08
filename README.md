@@ -79,8 +79,9 @@ Options:
                          combined with --font-name)
   --font-size <px>       font size in pixels: the tallest ASCII glyph's
                          ink is scaled to this height (default: 7.0)
-  --renderer <name>      frame output: 'oled' (default) or 'console'
-                         (ASCII art on stdout; serve/once only)
+  --renderer <name>      frame output: 'oled' (default), 'console'
+                         (ASCII art on stdout) or 'gif' (animated GIF
+                         to --outfile; serve/once only)
   --page <name>          page to render: a name from 'pages.yaml'
                          (or built-in 'kuksa'/'system'); serve:
                          pin one page, once: required
@@ -99,7 +100,9 @@ flags take precedence.
 
 Without I²C hardware you can still develop and debug: `dump --outfile
 frame.png` renders a frame to a PNG (or PPM) file, `once --renderer
-console` prints ASCII art, and `signals` lists all catalog signal paths.
+console` prints ASCII art, `--renderer gif` records an animated GIF
+(reference output in [tests/gifs/](tests/gifs/)), and `signals` lists
+all catalog signal paths.
 
 ## Deployment
 

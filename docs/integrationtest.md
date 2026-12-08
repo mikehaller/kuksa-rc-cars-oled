@@ -133,6 +133,12 @@ kuksa-oled-display dump --outfile frame.png
 The first prints the rendered page as ASCII art, the second writes a
 PNG you can open in an editor.  Both work without I2C hardware.
 
+The repository also keeps rendered reference GIFs (white on black,
+like the panel): `tests/generate-gifs.sh` renders the built-in fonts
+and font-size samples, and `tests/integrationtest.sh` records the live
+pages plus an animated rotation into [tests/gifs/](../tests/gifs/).
+Open them in any browser to inspect the rendering.
+
 ## 7. Reboot test
 
 Reboot the Jetson and confirm the display service comes up by itself
