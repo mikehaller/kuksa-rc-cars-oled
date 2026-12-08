@@ -27,8 +27,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use kuksa_oled_display::broker::{self, BrokerState};
+use kuksa_oled_display::config;
 use kuksa_oled_display::i2c::I2cBus;
-use kuksa_oled_display::oled_ssd1306::{Ssd1306, DEFAULT_OLED_ADDR};
+use kuksa_oled_display::oled_ssd1306::Ssd1306;
 use kuksa_oled_display::pages::{self, Page};
 use kuksa_oled_display::render::{render, Display, Framebuffer};
 
@@ -80,7 +81,31 @@ impl Command {
     }
 }
 
-/// Parsed command line.
+/// Parsed command line as given (`None` = flag not set on the CLI).
+#[derive(Debug, PartialEq)]
+struct RawCli {
+    command: Command,
+    broker: Option<String>,
+    token: Option<String>,
+    bus: Option<u32>,
+    oled_addr: Option<u16>,
+    /// Panel geometry in pixels.
+    oled_width: Option<usize>,
+    oled_height: Option<usize>,
+    /// `serve` only: refresh interval in seconds.
+    interval: Option<f64>,
+    /// `serve` only: page rotation period in seconds (0 disables).
+    page_secs: Option<f64>,
+    /// Page selection: `serve` pins one page, `once` requires it.
+    page: Option<Page>,
+    /// `once` only: static text lines to render.
+    text: Option<String>,
+    /// `dump` only: output image file.
+    outfile: Option<String>,
+}
+
+/// Resolved settings: CLI flags override the config file, the config
+/// file overrides the compiled-in defaults.
 #[derive(Debug, PartialEq)]
 struct Cli {
     command: Command,
@@ -103,10 +128,60 @@ struct Cli {
     outfile: Option<String>,
 }
 
-/// Outcome of parsing: either a full command line, or `--help`/`--version`.
+/// Merge raw CLI flags over the config file and validate the result.
+fn resolve(raw: &RawCli, cfg: &config::Config) -> Result<Cli, String> {
+    let defaults = config::Config::default();
+    let mut broker = raw
+        .broker
+        .clone()
+        .or(cfg.broker.clone())
+        .or(defaults.broker.clone())
+        .expect("compiled default");
+    // Broker endpoint must be a URI for tonic.
+    if !broker.starts_with("http://") && !broker.starts_with("https://") {
+        broker = format!("http://{}", broker);
+    }
+    let cli = Cli {
+        command: raw.command,
+        broker,
+        token: raw.token.clone().or(cfg.token.clone()),
+        bus: raw.bus.unwrap_or(cfg.oled.bus),
+        oled_addr: raw.oled_addr.unwrap_or(cfg.oled.addr),
+        oled_width: raw.oled_width.unwrap_or(cfg.oled.width),
+        oled_height: raw.oled_height.unwrap_or(cfg.oled.height),
+        interval: raw.interval.unwrap_or(cfg.serve.interval),
+        page_secs: raw.page_secs.unwrap_or(cfg.serve.page_secs),
+        page: match (&raw.page, &cfg.page) {
+            (Some(p), _) => Some(*p),
+            (None, Some(name)) => Some(Page::parse(name).ok_or_else(|| {
+                format!(
+                    "{}: page '{}' is not 'kuksa' or 'system'",
+                    config::CONFIG_FILE,
+                    name
+                )
+            })?),
+            (None, None) => None,
+        },
+        text: raw.text.clone(),
+        outfile: raw.outfile.clone(),
+    };
+    // Command-specific requirements.
+    match cli.command {
+        Command::Once if cli.page.is_none() && cli.text.is_none() => {
+            return Err("'once' requires --page <name> or --text <lines>".to_string())
+        }
+        Command::Dump if cli.outfile.is_none() => {
+            return Err("'dump' requires --outfile <file>".to_string())
+        }
+        _ => {}
+    }
+    Ok(cli)
+}
+
+/// Outcome of parsing: either a raw command line, or `--help`/`--version`.
 #[derive(Debug, PartialEq)]
 enum ParseResult {
-    Cli(Cli),
+    Cli(RawCli),
     Help,
     Version,
 }
@@ -174,16 +249,16 @@ fn parse(argv: &[String]) -> Result<ParseResult, String> {
         Some(c) => c,
     };
 
-    let mut cli = Cli {
+    let mut cli = RawCli {
         command,
-        broker: DEFAULT_BROKER.to_string(),
+        broker: None,
         token: None,
-        bus: 1,
-        oled_addr: DEFAULT_OLED_ADDR,
-        oled_width: Display::default().width,
-        oled_height: Display::default().height,
-        interval: 1.0,
-        page_secs: 5.0,
+        bus: None,
+        oled_addr: None,
+        oled_width: None,
+        oled_height: None,
+        interval: None,
+        page_secs: None,
         page: None,
         text: None,
         outfile: None,
@@ -203,29 +278,22 @@ fn parse(argv: &[String]) -> Result<ParseResult, String> {
         let mut fail: Option<String> = None;
         match arg {
             "-h" | "--help" | "--version" | "-V" => {} // handled above
-            "--broker" => cli.broker = next("--broker", &mut fail).unwrap_or(cli.broker),
+            "--broker" => cli.broker = next("--broker", &mut fail),
             "--token" => cli.token = next("--token", &mut fail),
-            "--bus" => {
-                cli.bus = next("--bus", &mut fail)
-                    .and_then(|v| v.parse().ok())
-                    .unwrap_or(cli.bus)
-            }
+            "--bus" => cli.bus = next("--bus", &mut fail).and_then(|v| v.parse().ok()),
             "--oled-addr" => {
                 cli.oled_addr = next("--oled-addr", &mut fail)
                     .and_then(|v| u16::from_str_radix(v.trim_start_matches("0x"), 16).ok())
-                    .unwrap_or(cli.oled_addr)
             }
             "--oled-width" => {
                 cli.oled_width = next("--oled-width", &mut fail)
                     .and_then(|v| v.parse().ok())
                     .filter(|v| *v > 0)
-                    .unwrap_or(cli.oled_width)
             }
             "--oled-height" => {
                 cli.oled_height = next("--oled-height", &mut fail)
                     .and_then(|v| v.parse().ok())
                     .filter(|v| *v > 0 && v % 8 == 0)
-                    .unwrap_or(cli.oled_height)
             }
             "--interval" => {
                 if cli.command != Command::Serve {
@@ -234,7 +302,6 @@ fn parse(argv: &[String]) -> Result<ParseResult, String> {
                 cli.interval = next("--interval", &mut fail)
                     .and_then(|v| v.parse().ok())
                     .filter(|v| *v > 0.0)
-                    .unwrap_or(cli.interval)
             }
             "--page-secs" => {
                 if cli.command != Command::Serve {
@@ -243,7 +310,6 @@ fn parse(argv: &[String]) -> Result<ParseResult, String> {
                 cli.page_secs = next("--page-secs", &mut fail)
                     .and_then(|v| v.parse().ok())
                     .filter(|v| *v >= 0.0)
-                    .unwrap_or(cli.page_secs)
             }
             "--page" => {
                 cli.page = match next("--page", &mut fail).as_deref().and_then(Page::parse) {
@@ -270,21 +336,6 @@ fn parse(argv: &[String]) -> Result<ParseResult, String> {
         i += 1;
     }
 
-    // Command-specific requirements.
-    match cli.command {
-        Command::Once if cli.page.is_none() && cli.text.is_none() => {
-            return Err("'once' requires --page <name> or --text <lines>".to_string())
-        }
-        Command::Dump if cli.outfile.is_none() => {
-            return Err("'dump' requires --outfile <file>".to_string())
-        }
-        _ => {}
-    }
-
-    // Broker endpoint must be a URI for tonic.
-    if !cli.broker.starts_with("http://") && !cli.broker.starts_with("https://") {
-        cli.broker = format!("http://{}", cli.broker);
-    }
     Ok(ParseResult::Cli(cli))
 }
 
@@ -318,7 +369,10 @@ fn print_help() {
          \x20 --interval SECS      (serve) refresh interval (default 1.0)\n\
          \x20 --page-secs SECS     (serve) page rotation period (default 5.0, 0 = off)\n\
          \x20 --version            print version and exit\n\
-         \x20 -h, --help           this text\n",
+         \x20 -h, --help           this text\n\
+         \n\
+         Settings are optionally read from 'kuksa-oled-display.yaml' in\n\
+         the working directory; command-line flags take precedence.\n",
         env!("CARGO_PKG_VERSION")
     );
 }
@@ -333,14 +387,30 @@ fn main() {
             println!("kuksa-oled-display {}", env!("CARGO_PKG_VERSION"));
             std::process::exit(0);
         }
-        ParseResult::Cli(cli) => match cli.command {
-            Command::Serve => cmd_serve(&cli),
-            Command::Check => std::process::exit(cmd_check(&cli)),
-            Command::Dump => cmd_dump(&cli),
-            Command::Signals => std::process::exit(cmd_signals(&cli)),
-            Command::Once => cmd_once(&cli),
-            Command::Clear => cmd_clear(&cli),
-        },
+        ParseResult::Cli(raw) => {
+            let cfg = match config::load() {
+                Ok(cfg) => cfg,
+                Err(e) => {
+                    eprintln!("error: {}", e);
+                    std::process::exit(2);
+                }
+            };
+            let cli = match resolve(&raw, &cfg) {
+                Ok(cli) => cli,
+                Err(e) => {
+                    eprintln!("error: {} (try --help)", e);
+                    std::process::exit(2);
+                }
+            };
+            match cli.command {
+                Command::Serve => cmd_serve(&cli),
+                Command::Check => std::process::exit(cmd_check(&cli)),
+                Command::Dump => cmd_dump(&cli),
+                Command::Signals => std::process::exit(cmd_signals(&cli)),
+                Command::Once => cmd_once(&cli),
+                Command::Clear => cmd_clear(&cli),
+            }
+        }
     }
 }
 
@@ -580,12 +650,18 @@ fn render_loop<P: Panel>(
 mod tests {
     use super::*;
 
-    fn parse_ok(list: &[&str]) -> Cli {
+    fn parse_ok(list: &[&str]) -> RawCli {
         match parse(&list.iter().map(|s| s.to_string()).collect::<Vec<_>>()) {
             Ok(ParseResult::Cli(cli)) => cli,
             Ok(other) => panic!("expected Cli, got {:?}", other),
             Err(msg) => panic!("unexpected error: {}", msg),
         }
+    }
+
+    /// Parse and resolve against the compiled defaults.
+    fn resolved(list: &[&str]) -> Cli {
+        let raw = parse_ok(list);
+        resolve(&raw, &config::Config::default()).expect("valid command line")
     }
 
     fn args(list: &[&str]) -> Result<ParseResult, String> {
@@ -608,19 +684,26 @@ mod tests {
 
     #[test]
     fn defaults() {
-        let a = parse_ok(&["serve"]);
+        let raw = parse_ok(&["serve"]);
+        assert_eq!(raw.command, Command::Serve);
+        // Nothing set on the CLI: all flags stay None.
+        assert_eq!(raw.broker, None);
+        assert_eq!(raw.bus, None);
+        let a = resolved(&["serve"]);
         assert_eq!(a.bus, 1);
-        assert_eq!(a.oled_addr, DEFAULT_OLED_ADDR);
+        assert_eq!(
+            a.oled_addr,
+            kuksa_oled_display::oled_ssd1306::DEFAULT_OLED_ADDR
+        );
         assert_eq!(a.interval, 1.0);
-        assert_eq!(a.broker, DEFAULT_BROKER);
+        assert_eq!(a.broker, kuksa_oled_display::pages::DEFAULT_BROKER);
         assert_eq!(a.page_secs, 5.0);
         assert_eq!(a.page, None);
-        assert_eq!(a.command, Command::Serve);
     }
 
     #[test]
     fn all_options() {
-        let a = parse_ok(&[
+        let a = resolved(&[
             "serve",
             "--bus",
             "3",
@@ -644,6 +727,41 @@ mod tests {
         assert_eq!(a.token.as_deref(), Some("jwt.txt"));
         assert_eq!(a.page_secs, 0.0);
         assert_eq!(a.page, Some(Page::System));
+    }
+
+    #[test]
+    fn cli_overrides_config_file() {
+        let cfg = config::Config {
+            broker: Some("http://config.example:1234".to_string()),
+            oled: config::OledConfig {
+                bus: 7,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        // Config values win over compiled defaults...
+        let a = resolve(&parse_ok(&["serve"]), &cfg).unwrap();
+        assert_eq!(a.broker, "http://config.example:1234");
+        assert_eq!(a.bus, 7);
+        // ...but CLI flags win over the config file.
+        let a = resolve(&parse_ok(&["serve", "--bus", "2"]), &cfg).unwrap();
+        assert_eq!(a.bus, 2);
+        assert_eq!(a.broker, "http://config.example:1234");
+    }
+
+    #[test]
+    fn config_page_used_when_cli_absent() {
+        let cfg = config::Config {
+            page: Some("system".to_string()),
+            ..Default::default()
+        };
+        let a = resolve(&parse_ok(&["once", "--text", "x"]), &cfg).unwrap();
+        assert_eq!(a.page, Some(Page::System));
+        let cfg = config::Config {
+            page: Some("bogus".to_string()),
+            ..Default::default()
+        };
+        assert!(resolve(&parse_ok(&["once", "--text", "x"]), &cfg).is_err());
     }
 
     #[test]
@@ -684,8 +802,10 @@ mod tests {
 
     #[test]
     fn invalid_interval_falls_back_to_default() {
-        let a = parse_ok(&["serve", "--interval", "-1"]);
-        assert_eq!(a.interval, 1.0);
+        // Invalid values are ignored on the CLI and fall back to the
+        // config/compiled default.
+        assert_eq!(parse_ok(&["serve", "--interval", "-1"]).interval, None);
+        assert_eq!(resolved(&["serve", "--interval", "-1"]).interval, 1.0);
     }
 
     #[test]
@@ -716,20 +836,33 @@ mod tests {
 
     #[test]
     fn once_requires_page_or_text() {
-        assert!(parse(&["once".to_string()]).is_err());
-        assert!(parse_ok(&["once", "--page", "kuksa"]).page.is_some());
-        assert!(parse_ok(&["once", "--text", "hi"]).text.is_some());
+        // Validation happens after merging with the config file.
+        assert!(resolve(&parse_ok(&["once"]), &config::Config::default()).is_err());
+        assert!(resolve(
+            &parse_ok(&["once", "--page", "kuksa"]),
+            &config::Config::default()
+        )
+        .is_ok());
+        assert!(resolve(
+            &parse_ok(&["once", "--text", "hi"]),
+            &config::Config::default()
+        )
+        .is_ok());
     }
 
     #[test]
     fn dump_requires_outfile() {
-        assert!(parse(&["dump".to_string()]).is_err());
-        assert!(parse_ok(&["dump", "--outfile", "x.ppm"]).outfile.is_some());
+        assert!(resolve(&parse_ok(&["dump"]), &config::Config::default()).is_err());
+        assert!(resolve(
+            &parse_ok(&["dump", "--outfile", "x.ppm"]),
+            &config::Config::default()
+        )
+        .is_ok());
     }
 
     #[test]
     fn broker_uri_kept() {
-        let a = parse_ok(&["serve", "--broker", "https://broker.example:443"]);
+        let a = resolved(&["serve", "--broker", "https://broker.example:443"]);
         assert_eq!(a.broker, "https://broker.example:443");
     }
 

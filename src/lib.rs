@@ -7,6 +7,7 @@
 //! renderer and the Kuksa VAL v2 gRPC client (see `broker.rs`).
 
 pub mod broker;
+pub mod config;
 pub mod font;
 pub mod i2c;
 #[path = "oled-ssd1306.rs"]

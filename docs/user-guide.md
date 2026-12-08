@@ -75,6 +75,27 @@ blinking `*` appears on the system page.
 | `--version` | — | Print version and exit. |
 | `-h`, `--help` | — | Show help. |
 
+## Config file
+
+All options can also be set in an optional `kuksa-oled-display.yaml`
+in the working directory.  Anything not set falls back to the
+compiled-in defaults, and command-line flags override the file.
+Malformed files (unknown fields, bad values) are a hard error.
+
+```yaml
+broker: http://127.0.0.1:55555
+token: jwt.txt
+oled:
+  bus: 1
+  addr: "0x3c"
+  width: 128
+  height: 32
+serve:
+  interval: 1.0
+  page_secs: 5.0
+page: kuksa
+```
+
 ## Commands
 
 | Command | Description |

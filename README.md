@@ -74,7 +74,9 @@ Options:
 ```
 
 Running without a command prints the help text.  On exit (SIGINT/SIGTERM)
-`serve` clears the panel.
+`serve` clears the panel.  All options can also be set in an optional
+`kuksa-oled-display.yaml` config file in the working directory; CLI
+flags take precedence.
 
 Without I²C hardware you can still develop and debug: `dump --outfile
 frame.ppm` renders a frame to a PPM file and `signals` lists all catalog
