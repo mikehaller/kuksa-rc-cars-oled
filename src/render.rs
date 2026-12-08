@@ -72,6 +72,22 @@ pub enum Line {
     Cells(Vec<(i32, String)>),
 }
 
+impl Line {
+    /// Plain-text view of the line (debugging and scripting, e.g. the
+    /// console renderer prints it next to the ASCII art).
+    pub fn text(&self) -> String {
+        match self {
+            Line::Full(s) => s.clone(),
+            Line::Pair(label, value) => format!("{label} {value}"),
+            Line::Cells(cells) => cells
+                .iter()
+                .map(|(_, s)| s.as_str())
+                .collect::<Vec<_>>()
+                .join(" "),
+        }
+    }
+}
+
 /// Top-right status icon; blinks via the caller passing `None`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StatusIcon {

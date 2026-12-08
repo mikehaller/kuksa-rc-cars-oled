@@ -704,6 +704,11 @@ fn cmd_once(cli: &Cli) {
     };
     let framebuffer = render(&frame, &display(cli), &font);
     if cli.renderer == Renderer::Console {
+        // The ASCII art goes to stdout; the source text lines go to
+        // stderr so scripts can assert on the rendered content.
+        for line in &frame.lines {
+            eprintln!("{}", line.text());
+        }
         println!("{}", framebuffer.to_ascii());
         return;
     }

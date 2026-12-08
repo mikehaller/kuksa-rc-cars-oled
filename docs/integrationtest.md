@@ -15,6 +15,23 @@ Components:
 
 [kuksa-rc-cars-provider]: https://github.com/mikehaller/kuksa-rc-cars-provider
 
+## Automated mock-mode test (any workstation)
+
+`tests/integrationtest.sh` runs the same chain without any OLED
+hardware: it starts the Databroker in Docker with the provider's VSS
+catalog, starts the provider with its deterministic mock backend and
+exercises `signals`, `once`, `dump` and a custom `pages.yaml` template
+against live values.
+
+```bash
+# prerequisites: Docker and a provider checkout (default: ../kuksa-rc-cars-provider)
+./tests/integrationtest.sh
+```
+
+Override the locations with `PROVIDER_DIR=...` / `IMAGE=...`.  The
+script prints `OK: all integration checks passed` on success and cleans
+up the container and provider process afterwards.
+
 ## 1. Prepare the Jetson
 
 1. Make sure the I2C device node exists and the panel is visible:
