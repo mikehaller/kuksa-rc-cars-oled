@@ -2,8 +2,11 @@
 # SPDX-License-Identifier: Apache-2.0
 # End-to-end integration test against a real Kuksa Databroker (Docker)
 # using the kuksa-rc-cars-provider VSS catalog and its deterministic
-# mock backend.  Runs kuksa-oled-display headless (console renderer and
-# PNG dump), so no OLED hardware is needed.
+# mock backend.  Runs kuksa-oled-display headless (console renderer,
+# PNG dump and GIF renderer), so no OLED hardware is needed.
+#
+# The GIF artifacts it produces (live pages plus a recorded rotation)
+# are copied into tests/gifs/ for visual inspection.
 #
 # Prerequisites:
 #   * Docker (or Podman with a docker-compatible CLI)
@@ -133,6 +136,40 @@ echo "check: unknown page name is rejected"
 if (cd "$WORK/pages" && "$BIN" --broker "$BROKER" once --page bogus --renderer console 2>/dev/null); then
     fail "unknown page name was accepted"
 fi
+
+# --- GIF artifacts ---------------------------------------------------------
+# The gif renderer needs --outfile and writes one frame per `once` call
+# or an animation for `serve`; the artifacts land in tests/gifs/.
+gif_check() {
+    [ -s "$1" ] || fail "$1 is empty"
+    head -c 6 "$1" | grep -q "GIF89a" || fail "$1 is not a GIF"
+}
+
+echo "check: gif renderer writes page GIFs"
+"$BIN" --broker "$BROKER" once --page kuksa --renderer gif --outfile "$WORK/page-kuksa.gif"
+"$BIN" --broker "$BROKER" once --page system --renderer gif --outfile "$WORK/page-system.gif"
+(cd "$WORK/pages" && "$BIN" --broker "$BROKER" once --page itest --renderer gif --outfile "$WORK/page-itest.gif")
+for g in "$WORK/page-kuksa.gif" "$WORK/page-system.gif" "$WORK/page-itest.gif"; do
+    gif_check "$g"
+done
+
+echo "check: serve --renderer gif records an animated rotation"
+"$BIN" --broker "$BROKER" serve --renderer gif --outfile "$WORK/rotation.gif" \
+    --interval 0.5 --page-secs 2 >/dev/null 2>&1 &
+SERVE_PID=$!
+sleep 5
+kill -INT "$SERVE_PID"
+wait "$SERVE_PID" 2>/dev/null || true
+gif_check "$WORK/rotation.gif"
+
+echo "check: --renderer gif requires --outfile"
+if "$BIN" --broker "$BROKER" once --page system --renderer gif 2>/dev/null; then
+    fail "gif renderer accepted a missing --outfile"
+fi
+
+mkdir -p "$ROOT/tests/gifs"
+cp "$WORK/page-kuksa.gif" "$WORK/page-system.gif" "$WORK/page-itest.gif" \
+    "$WORK/rotation.gif" "$ROOT/tests/gifs/"
 
 echo
 echo "OK: all integration checks passed"

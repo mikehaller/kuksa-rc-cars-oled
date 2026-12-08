@@ -630,17 +630,17 @@ struct GifPanel {
     frames: RefCell<Vec<Framebuffer>>,
     /// Per-frame delay in units of 10 ms.
     delay_cs: u16,
-    /// Upper bound so a long `serve` run cannot exhaust memory.
+    /// Upper bound on recorded frames.
     max_frames: usize,
 }
 
 impl GifPanel {
-    fn new(path: PathBuf, delay_cs: u16) -> Self {
+    fn new(path: PathBuf, delay_cs: u16, max_frames: usize) -> Self {
         Self {
             path,
             frames: RefCell::new(Vec::new()),
             delay_cs,
-            max_frames: 1000,
+            max_frames,
         }
     }
 
@@ -690,7 +690,9 @@ fn cmd_serve(cli: &Cli) {
         Renderer::Console => render_loop(&state, &ConsolePanel, &ctx, &STOP),
         Renderer::Gif => {
             let path = PathBuf::from(cli.outfile.clone().expect("validated by resolve"));
-            let panel = GifPanel::new(path, (cli.interval * 100.0) as u16);
+            // Cap the recording so a long serve run cannot exhaust memory.
+            const MAX_GIF_FRAMES: usize = 1000;
+            let panel = GifPanel::new(path, (cli.interval * 100.0) as u16, MAX_GIF_FRAMES);
             render_loop(&state, &panel, &ctx, &STOP);
             panel.write();
         }
@@ -1173,6 +1175,31 @@ mod tests {
         // --outfile is invalid outside dump / gif
         assert!(resolved_err(&["serve", "--outfile", "x"]));
         assert!(resolved_err(&["clear", "--outfile", "x"]));
+    }
+
+    #[test]
+    fn gif_panel_records_up_to_the_cap_and_writes_a_gif() {
+        let dir = std::env::temp_dir().join("kuksa-oled-gifpanel-test");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("panel.gif");
+        let panel = GifPanel::new(path.clone(), 5, 3);
+        let fb = Framebuffer::new(&Display::default());
+        // More writes than the cap: only the cap is recorded.
+        for _ in 0..7 {
+            panel.write_frame(&fb).unwrap();
+        }
+        panel.write();
+
+        let data = std::fs::read(&path).unwrap();
+        assert!(data.starts_with(b"GIF89a"));
+        let mut dec = gif::Decoder::new(std::io::Cursor::new(data)).expect("gif info");
+        let mut frames = 0;
+        while dec.read_next_frame().expect("frame").is_some() {
+            frames += 1;
+        }
+        assert_eq!(frames, 3);
+        std::fs::remove_file(&path).ok();
+        std::fs::remove_dir(&dir).ok();
     }
 
     #[test]
