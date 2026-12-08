@@ -1,0 +1,13 @@
+Spleen 5x8
+
+Origin: https://github.com/fcambus/spleen
+Version: 2.3.0
+
+A crisp bitmap font family by Frederic Cambus.
+
+License: BSD 2-Clause — see assets/spleen-LICENSE.
+
+The upstream repository ships X11 BDF files only.  assets/spleen-5x8.ttf
+is converted from assets/spleen-5x8.bdf with tools/bdf2ttf.py (one pixel
+rectangle per glyph pixel, 128 units per pixel, unitsPerEm 1024), so
+rasterization at --font-size 8 is pixel-exact.

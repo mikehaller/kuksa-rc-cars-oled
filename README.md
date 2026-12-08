@@ -26,7 +26,9 @@ Documentation: [User Guide](docs/user-guide.md) |
 - Lean, dependency-light Rust implementation (tonic/prost gRPC client).
 - SSD1306 driver with page addressing; configurable I²C bus and address.
 - Runtime TTF rasterization (fontdue): the bundled DejaVu Sans is the
-  default, any other TrueType font can be selected (`--font`).
+  default, any other TrueType font can be selected (`--font`); the
+  tiny Tom Thumb and Spleen pixel fonts are bundled as compact
+  alternatives.
 - Configurable page templates (`pages.yaml`) with `${...}` variables,
   formatting, defaults and aliases; the broker watch list is derived
   from the templates.
@@ -119,17 +121,25 @@ WantedBy=multi-user.target
 src/main.rs      CLI, refresh loop, page layout assembly
 src/broker.rs    Kuksa VAL v2 gRPC client (server info, metadata, subscribe)
 src/config.rs    optional kuksa-oled-display.yaml config file
+src/pages.rs     page templates (pages.yaml, built-in defaults)
+src/template.rs  ${...} macro rendering
 src/render.rs    frame layout, framebuffer, status icons
 src/font.rs      runtime TTF rasterization (fontdue)
 src/i2c.rs       I²C device handle (/dev/i2c-<bus>)
 src/oled-ssd1306.rs  SSD1306 driver (init sequence, page addressing)
-assets/          bundled DejaVuSans.ttf (see assets/NOTICE)
+assets/          bundled fonts (see assets/*.NOTICE)
 ```
 
 ## License
 
 Apache License 2.0 — see [LICENSE](LICENSE).
 
-The bundled DejaVu Sans font is distributed under the DejaVu fonts
-license (permissive, compatible with Apache 2.0) — see
-[assets/NOTICE](assets/NOTICE).
+The bundled fonts are distributed under permissive licenses
+compatible with Apache 2.0:
+
+- DejaVu Sans — DejaVu fonts license, see
+  [assets/DejaVuSans.NOTICE](assets/DejaVuSans.NOTICE).
+- Tom Thumb / Tom Thumb Monospace (Brian Swetland) — CC0 or CC-BY 3.0,
+  see [assets/tom-thumb.NOTICE](assets/tom-thumb.NOTICE).
+- Spleen 5x8 (Frederic Cambus) — BSD 2-Clause, see
+  [assets/spleen-LICENSE](assets/spleen-LICENSE).
