@@ -424,7 +424,8 @@ fn print_help() {
          \x20 --page NAME          page to render: 'kuksa' or 'system'\n\
          \x20                        (serve: pin one page; once: required)\n\
          \x20 --text LINES         (once) render these text lines, '\\n' separates\n\
-         \x20 --outfile FILE       (dump) output image file (PPM)\n\
+         \x20 --outfile FILE       (dump) output image file (.ppm or\n\
+         \x20                        .png by extension)\n\
          \x20 --font FILE          TTF font file (default: bundled DejaVu Sans)\n\
          \x20 --font-size PX       font size in pixels (default 7.0)\n\
          \x20 --renderer NAME      frame output: 'oled' (default) or\n\
@@ -638,8 +639,17 @@ fn cmd_dump(cli: &Cli) {
         &display(cli),
         &font,
     );
-    std::fs::write(&path, frame.to_ppm())
-        .unwrap_or_else(|e| panic!("cannot write {}: {}", path, e));
+    // Format follows the file extension: .png writes PNG, anything else
+    // the raw PPM format.
+    let is_png = Path::new(&path)
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("png"));
+    let data = if is_png {
+        frame.to_png()
+    } else {
+        frame.to_ppm()
+    };
+    std::fs::write(&path, data).unwrap_or_else(|e| panic!("cannot write {}: {}", path, e));
     eprintln!("wrote {} (page {:?})", path, page);
 }
 

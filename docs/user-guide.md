@@ -72,7 +72,7 @@ blinking `*` appears on the system page.
 | `--renderer <name>` | `oled` | Output: `oled` or `console` (serve/once). |
 | `--page <name>` | — | Page to render: `kuksa` or `system`. |
 | `--text <lines>` | — | `once` only: render these text lines (`\n` separates). |
-| `--outfile <file>` | — | `dump` only: output image file (PPM). |
+| `--outfile <file>` | — | `dump` only: image file; PNG for `.png`, else PPM. |
 | `--interval <secs>` | `1.0` | `serve` only: refresh interval. |
 | `--page-secs <secs>` | `5.0` | `serve` only: rotation period; `0` = off. |
 | `--version` | — | Print version and exit. |
@@ -109,7 +109,7 @@ page: kuksa
 |---------|-------------|
 | `serve` | Run until SIGINT/SIGTERM, rotating pages on the OLED. |
 | `check` | Validate config, hardware and broker connectivity. |
-| `dump` | Render one page and write it to `--outfile` (PPM). |
+| `dump` | Render one page and write it to `--outfile` (PPM or PNG). |
 | `signals` | List all VSS signal paths from the databroker catalog. |
 | `once` | Render one page (`--page`) or text (`--text`), then exit. |
 | `clear` | Turn all OLED pixels off, then exit. |
@@ -125,8 +125,9 @@ cargo run -- signals                    # lists all catalog signal paths
 cargo run -- check                      # validates config and hardware
 ```
 
-PPM files can be viewed with most image tools (e.g. `xdg-open`, or
-convert with ImageMagick: `convert frame.ppm frame.png`).
+PPM files can be viewed with most image tools (e.g. `xdg-open`); for
+editors and viewers that only know PNG, use a `.png` suffix on
+`--outfile` (e.g. `--outfile frame.png`).
 
 ## Running as a service
 

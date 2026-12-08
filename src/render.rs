@@ -10,6 +10,8 @@
 //! cut.  An optional status icon (check mark / warning triangle) blinks
 //! in the top-right corner.
 
+use png::{ColorType, Encoder};
+
 use crate::font::{self, Font};
 
 /// Vertical text pitch in pixels (ink height + gap).
@@ -154,6 +156,30 @@ impl Framebuffer {
                 });
             }
             out.push('\n');
+        }
+        out
+    }
+
+    /// 8-bit grayscale PNG encoding — for viewers and editors that do
+    /// not understand the raw PPM format.
+    pub fn to_png(&self) -> Vec<u8> {
+        let mut pixels = vec![0u8; self.width * self.height];
+        for y in 0..self.height {
+            for x in 0..self.width {
+                let idx = (y / 8) * self.width + x;
+                pixels[y * self.width + x] = if self.bytes[idx] >> (y % 8) & 1 == 1 {
+                    255
+                } else {
+                    0
+                };
+            }
+        }
+        let mut out = Vec::new();
+        {
+            let mut encoder = Encoder::new(&mut out, self.width as u32, self.height as u32);
+            encoder.set_color(ColorType::Grayscale);
+            let mut writer = encoder.write_header().expect("PNG header");
+            writer.write_image_data(&pixels).expect("PNG data");
         }
         out
     }
@@ -340,6 +366,26 @@ mod tests {
         let truncated = truncate(long, label_max, &font);
         assert!(font::text_width(&truncated, &font) <= label_max);
         assert!(truncated.ends_with(".."));
+    }
+
+    #[test]
+    fn png_roundtrip() {
+        let fb = render(&sample(), &Display::default(), &test_font());
+        let png = fb.to_png();
+        assert!(png.starts_with(&[0x89, b'P', b'N', b'G']));
+        let decoder = png::Decoder::new(std::io::Cursor::new(png));
+        let mut reader = decoder.read_info().expect("PNG info");
+        let info = reader.info().clone();
+        assert_eq!(info.width, 128);
+        assert_eq!(info.height, 32);
+        let mut buf = vec![0u8; info.raw_bytes()];
+        reader.next_frame(&mut buf).expect("PNG frame");
+        for y in 0..32 {
+            for x in 0..128 {
+                let expect = fb.bytes[(y / 8) * 128 + x] >> (y % 8) & 1;
+                assert_eq!(buf[y * 128 + x] != 0, expect == 1);
+            }
+        }
     }
 
     #[test]

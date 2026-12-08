@@ -55,8 +55,9 @@ the active page (rotation every `--page-secs`, or a pinned page via
 Signal handling (SIGINT/SIGTERM) sets a stop flag; the panel is
 cleared on exit.
 
-Debug paths: the `dump` command writes a single PPM frame and
-`signals` lists the catalog paths — both work without I²C hardware.
+Debug paths: the `dump` command writes a single frame as PPM or PNG
+(by file extension), `once --renderer console` prints ASCII art, and
+`signals` lists the catalog paths — all work without I²C hardware.
 
 ## render.rs + font.rs — framebuffer and text
 

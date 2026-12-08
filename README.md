@@ -69,7 +69,7 @@ Options:
   --page <name>          page to render: 'kuksa' or 'system'
                          (serve: pin one page; once: required)
   --text <lines>         (once) render these text lines, '\n' separates
-  --outfile <file>       (dump) output image file (PPM)
+  --outfile <file>       (dump) output image file (.ppm or .png)
   --interval <secs>      (serve) refresh interval in seconds (default: 1.0)
   --page-secs <secs>     (serve) page rotation period (default 5.0; 0 disables rotation)
   --version              print version and exit
@@ -82,8 +82,8 @@ Running without a command prints the help text.  On exit (SIGINT/SIGTERM)
 flags take precedence.
 
 Without I²C hardware you can still develop and debug: `dump --outfile
-frame.ppm` renders a frame to a PPM file and `signals` lists all catalog
-signal paths.
+frame.png` renders a frame to a PNG (or PPM) file, `once --renderer
+console` prints ASCII art, and `signals` lists all catalog signal paths.
 
 ## Deployment
 
