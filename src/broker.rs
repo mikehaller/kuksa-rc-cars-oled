@@ -22,14 +22,9 @@ use std::time::Duration;
 use tonic::transport::Channel;
 use tonic::Request;
 
-// Generated from proto/kuksa/val/v2/*.proto (build.rs).  Wrapped in a
-// module so the proto's `Error` message does not collide with
-// `std::error::Error`.
-#[allow(clippy::result_large_err, clippy::doc_overindented_list_items)] // generated code
-pub mod proto {
-    tonic::include_proto!("kuksa.val.v2");
-}
-
+// VAL v2 gRPC client types from the official kuksa-rust-sdk, which
+// generates them from the upstream protos — no vendored copies here.
+use kuksa_rust_sdk::v2_proto as proto;
 use proto::val_client::ValClient;
 use proto::{
     value, DataType, Datapoint, EntryType, GetServerInfoRequest, ListMetadataRequest,

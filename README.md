@@ -31,7 +31,8 @@ Documentation: [User Guide](docs/user-guide.md) |
 
 ## Building
 
-Requires `protoc` (or set `PROTOC`) and a Rust toolchain:
+Requires a Rust toolchain and `protoc` (the `kuksa-rust-sdk` dependency
+compiles the VAL protos during its build):
 
 ```bash
 cargo build --release
@@ -118,7 +119,6 @@ src/render.rs    frame layout, framebuffer, status icons
 src/font.rs      runtime TTF rasterization (fontdue)
 src/i2c.rs       I²C device handle (/dev/i2c-<bus>)
 src/oled-ssd1306.rs  SSD1306 driver (init sequence, page addressing)
-proto/           vendored Kuksa VAL v2 protos (see proto/NOTICE)
 assets/          bundled DejaVuSans.ttf (see assets/NOTICE)
 ```
 
@@ -128,5 +128,4 @@ Apache License 2.0 — see [LICENSE](LICENSE).
 
 The bundled DejaVu Sans font is distributed under the DejaVu fonts
 license (permissive, compatible with Apache 2.0) — see
-[assets/NOTICE](assets/NOTICE). The vendored protobuf definitions retain
-their original licenses — see [proto/NOTICE](proto/NOTICE).
+[assets/NOTICE](assets/NOTICE).

@@ -92,5 +92,6 @@ other controller chips can be added as sibling drivers.
 
 ## Generated code
 
-- gRPC client: generated at build time by `build.rs` from the vendored
-  protos in `proto/` (requires `protoc`).
+None in this repository: the Kuksa VAL v2 gRPC types come from the
+official `kuksa-rust-sdk` crate, which compiles the upstream protos
+during its own build step (requires `protoc` there).
