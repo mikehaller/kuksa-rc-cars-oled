@@ -18,7 +18,8 @@ A status icon in the top-right corner indicates the connection state
 
 Documentation: [User Guide](docs/user-guide.md) |
 [Architecture](docs/architecture.md) |
-[Integration Test](docs/integrationtest.md)
+[Integration Test](docs/integrationtest.md) |
+[Troubleshooting](docs/troubleshooting.md)
 
 ## Features
 
