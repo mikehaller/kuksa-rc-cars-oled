@@ -1,0 +1,46 @@
+# SPDX-License-Identifier: Apache-2.0
+[package]
+name = "kuksa-oled-display"
+version = "0.1.0"
+edition = "2021"
+description = "SSD1306 OLED status display client for the Eclipse Kuksa Databroker"
+license = "Apache-2.0"
+repository = "https://github.com/eclipse-kuksa/kuksa-oled-display"
+readme = "README.md"
+keywords = ["kuksa", "vss", "oled", "embedded", "automotive"]
+categories = ["embedded", "hardware-support"]
+
+[dependencies]
+libc = "0.2"
+# Kuksa VAL v2 gRPC client (tonic without TLS/compression — plain TCP
+# keeps the musl binary lean).
+tonic = { version = "0.13", default-features = false, features = [
+    "transport",
+    "codegen",
+    "prost",
+] }
+prost = "0.13"
+prost-types = "0.13"
+tokio = { version = "1", default-features = false, features = [
+    "rt",
+    "time",
+    "net",
+    "io-util",
+    "sync",
+    "macros",
+] }
+
+[build-dependencies]
+tonic-build = "0.13"
+
+# Test-only: the mock VAL server in broker.rs needs tonic's router.
+# Dev-dependencies are not linked into the shipped binary.
+[dev-dependencies]
+tonic = { version = "0.13", features = ["router"] }
+
+[profile.release]
+opt-level = "s"
+lto = true
+strip = true
+panic = "abort"
+codegen-units = 1

@@ -1,0 +1,9 @@
+DejaVuSans.ttf — DejaVu Fonts (version 2.37)
+
+Copyright (c) 2003 by Bitstream, Inc. All Rights Reserved.
+DejaVu changes are in public domain.
+
+Permission is granted to use, study, modify, and redistribute this font
+under the terms of the DejaVu Fonts license (see https://dejavu-fonts.org).
+Bundled here so that tools/extract_font.py produces bit-identical glyph
+data on any machine, independent of the system font installation.
