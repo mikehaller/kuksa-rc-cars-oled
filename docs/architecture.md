@@ -79,7 +79,9 @@ render at their native design size so every pixel stays crisp;
 
 The line pitch is font-driven: one text line is as tall as the font's
 ASCII ink, plus the configured `line_spacing` blank lines.  The first
-ink row starts at pixel row 0 and text at column 0 — no margins.
+ink row starts at pixel row 0 and text at column 0 by default;
+`margin_top` / `margin_left` (config keys, or `--margin-top` /
+`--margin-left`) add blank rows and columns around the text.
 
 Line types:
 

@@ -35,6 +35,10 @@ pub struct Display {
     pub height: usize,
     /// Blank lines between two text lines (0 disables the gap).
     pub line_spacing: usize,
+    /// Blank pixel rows above the first text line (default 0).
+    pub margin_top: usize,
+    /// Blank pixel columns left of the text (default 0).
+    pub margin_left: usize,
 }
 
 impl Default for Display {
@@ -44,6 +48,8 @@ impl Default for Display {
             width: 128,
             height: 32,
             line_spacing: 1,
+            margin_top: 0,
+            margin_left: 0,
         }
     }
 }
@@ -288,22 +294,17 @@ fn draw_pair(
     label: &str,
     value: &str,
     right_x: i32,
+    left: i32,
     font: &Font,
 ) {
     if value.is_empty() {
-        let max_w = right_x - TEXT_X;
-        fonts::draw(fb, TEXT_X, baseline, &truncate(label, max_w, font), font);
+        let max_w = right_x - left;
+        fonts::draw(fb, left, baseline, &truncate(label, max_w, font), font);
         return;
     }
     let value_w = fonts::text_width(value, font);
-    let label_max = right_x - PAIR_GAP - value_w - TEXT_X;
-    fonts::draw(
-        fb,
-        TEXT_X,
-        baseline,
-        &truncate(label, label_max, font),
-        font,
-    );
+    let label_max = right_x - PAIR_GAP - value_w - left;
+    fonts::draw(fb, left, baseline, &truncate(label, label_max, font), font);
     let vx = right_x - value_w;
     fonts::draw(fb, vx, baseline, value, font);
 }
@@ -315,7 +316,9 @@ pub fn render(frame: &Frame, display: &Display, font: &Font) -> Framebuffer {
     let mut fb = Framebuffer::new(display);
     let right_x = display.width as i32 - RIGHT_MARGIN;
     let pitch = font.text_height() as i32 + display.line_spacing as i32;
-    let rows = ((display.height as i32 + display.line_spacing as i32) / pitch).max(1);
+    let top = display.margin_top as i32;
+    let left = TEXT_X + display.margin_left as i32;
+    let rows = ((display.height as i32 - top + display.line_spacing as i32) / pitch).max(1);
     // Warn about content the panel cannot show: lines beyond the panel
     // height are skipped and wider lines are clipped at the edge, so
     // say so instead of failing silently.
@@ -350,9 +353,9 @@ pub fn render(frame: &Frame, display: &Display, font: &Font) -> Framebuffer {
         }
     }
     for (i, line) in frame.lines.iter().enumerate().take(rows as usize) {
-        let baseline = font.baseline0() + i as i32 * pitch;
+        let baseline = font.baseline0() + top + i as i32 * pitch;
         match line {
-            Line::Full(text) => fonts::draw(&mut fb, TEXT_X, baseline, text, font),
+            Line::Full(text) => fonts::draw(&mut fb, left, baseline, text, font),
             // The top line shares its row with the icon corner.
             Line::Pair(label, value) => {
                 let rx = if i == 0 {
@@ -360,11 +363,11 @@ pub fn render(frame: &Frame, display: &Display, font: &Font) -> Framebuffer {
                 } else {
                     right_x
                 };
-                draw_pair(&mut fb, baseline, label, value, rx, font);
+                draw_pair(&mut fb, baseline, label, value, rx, left, font);
             }
             Line::Cells(cells) => {
                 for (x, text) in cells {
-                    fonts::draw(&mut fb, *x, baseline, text, font);
+                    fonts::draw(&mut fb, *x + left, baseline, text, font);
                 }
             }
         }
@@ -444,6 +447,8 @@ mod tests {
             width: 128,
             height: 64,
             line_spacing: 1,
+            margin_top: 0,
+            margin_left: 0,
         };
         let fb = render(&sample(), &d, &test_font());
         assert_eq!(fb.bytes.len(), 128 * 64 / 8);
@@ -554,6 +559,33 @@ mod tests {
         assert!(TEXT_X + ink <= Display::default().width as i32);
     }
 
+    #[test]
+    fn margins_shift_the_text() {
+        let font = test_font();
+        let frame = Frame::new(vec![Line::Full("X".into())], None);
+        let plain = render(&frame, &Display::default(), &font);
+        let marg = render(
+            &frame,
+            &Display {
+                width: 128,
+                height: 32,
+                line_spacing: 1,
+                margin_top: 3,
+                margin_left: 4,
+            },
+            &font,
+        );
+        let ink =
+            |fb: &Framebuffer, x: usize, y: usize| fb.bytes[(y / 8) * 128 + x] >> (y % 8) & 1 == 1;
+        // Without margins the 'X' touches pixel (0, 0); the margins
+        // move it to (4, 3) and no pixel stays behind.
+        assert!(ink(&plain, 0, 0));
+        assert!(!ink(&marg, 0, 0));
+        assert!(ink(&marg, 4, 3));
+        assert!(!ink(&marg, 3, 3));
+        assert!(!ink(&marg, 4, 2));
+    }
+
     /// Panel geometries the renderer must cope with, including
     /// heights that are not a multiple of eight (short last page).
     const PANELS: [(usize, usize); 6] = [
@@ -572,6 +604,8 @@ mod tests {
                 width: w,
                 height: h,
                 line_spacing: 1,
+                margin_top: 0,
+                margin_left: 0,
             };
             let fb = render(&sample(), &display, &test_font());
             assert_eq!(
@@ -662,6 +696,8 @@ mod tests {
             width: 128,
             height: 32,
             line_spacing: 1,
+            margin_top: 0,
+            margin_left: 0,
         };
         let ink_row = |fb: &Framebuffer, y: usize| {
             (0..128).any(|x| fb.bytes[(y / 8) * 128 + x] >> (y % 8) & 1 == 1)

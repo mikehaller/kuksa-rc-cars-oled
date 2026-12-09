@@ -129,6 +129,10 @@ struct RawCli {
     oled_height: Option<usize>,
     /// Blank lines between two text lines.
     line_spacing: Option<usize>,
+    /// Blank pixel rows above the first text line.
+    margin_top: Option<usize>,
+    /// Blank pixel columns left of the text.
+    margin_left: Option<usize>,
     /// Log level name (error/warn/info/debug).
     log: Option<String>,
     /// `serve` only: refresh interval in seconds.
@@ -165,6 +169,10 @@ struct Cli {
     oled_height: usize,
     /// Blank lines between two text lines (0 disables the gap).
     line_spacing: usize,
+    /// Blank pixel rows above the first text line (default 0).
+    margin_top: usize,
+    /// Blank pixel columns left of the text (default 0).
+    margin_left: usize,
     /// `serve` only: refresh interval in seconds.
     interval: f64,
     /// `serve` only: page rotation period in seconds (0 disables).
@@ -220,6 +228,8 @@ fn resolve(raw: &RawCli, cfg: &config::Config) -> Result<Cli, String> {
         },
         outfile: raw.outfile.clone(),
         line_spacing: raw.line_spacing.unwrap_or(cfg.line_spacing),
+        margin_top: raw.margin_top.unwrap_or(cfg.margin_top),
+        margin_left: raw.margin_left.unwrap_or(cfg.margin_left),
         log_level: log::Level::parse(
             &raw.log
                 .clone()
@@ -247,6 +257,20 @@ fn resolve(raw: &RawCli, cfg: &config::Config) -> Result<Cli, String> {
         return Err(format!(
             "--line-spacing {} exceeds the panel height {}",
             cli.line_spacing, cli.oled_height
+        ));
+    }
+    // Margins leave no room left for text: reject rather than render
+    // an empty panel.
+    if cli.margin_top >= cli.oled_height {
+        return Err(format!(
+            "--margin-top {} leaves no rows on a {} px panel",
+            cli.margin_top, cli.oled_height
+        ));
+    }
+    if cli.margin_left >= cli.oled_width {
+        return Err(format!(
+            "--margin-left {} leaves no columns on a {} px panel",
+            cli.margin_left, cli.oled_width
         ));
     }
     // Font selection: a built-in name and a file are mutually exclusive,
@@ -353,6 +377,8 @@ fn parse(argv: &[String]) -> Result<ParseResult, String> {
                     | "--interval"
                     | "--page-secs"
                     | "--log"
+                    | "--margin-top"
+                    | "--margin-left"
                     | "--page"
                     | "--text"
                     | "--outfile"
@@ -393,6 +419,8 @@ fn parse(argv: &[String]) -> Result<ParseResult, String> {
         text: Vec::new(),
         outfile: None,
         line_spacing: None,
+        margin_top: None,
+        margin_left: None,
         log: None,
         font_name: None,
         font_file: None,
@@ -457,6 +485,12 @@ fn parse(argv: &[String]) -> Result<ParseResult, String> {
                 cli.line_spacing = next("--line-spacing", &mut fail).and_then(|v| v.parse().ok())
             }
             "--log" => cli.log = next("--log", &mut fail),
+            "--margin-top" => {
+                cli.margin_top = next("--margin-top", &mut fail).and_then(|v| v.parse().ok())
+            }
+            "--margin-left" => {
+                cli.margin_left = next("--margin-left", &mut fail).and_then(|v| v.parse().ok())
+            }
             "--font-name" => cli.font_name = next("--font-name", &mut fail),
             "--font-file" => cli.font_file = next("--font-file", &mut fail),
             "--font-size" => {
@@ -509,6 +543,10 @@ fn print_help() {
          \x20                        (0 disables the gap, default 1)\n\
          \x20 --log LEVEL          log level: error, warn, info (default)\n\
          \x20                        or debug\n\
+         \x20 --margin-top N       blank pixel rows above the text\n\
+         \x20                        (default 0)\n\
+         \x20 --margin-left N      blank pixel columns left of the\n\
+         \x20                        text (default 0)\n\
          \x20 --page NAME          page to render: a name from 'pages.yaml'\n\
          \x20                        (or built-in 'kuksa'/'system'); serve:\n\
          \x20                        pin one page, once: required\n\
@@ -588,6 +626,8 @@ fn display(cli: &Cli) -> Display {
         width: cli.oled_width,
         height: cli.oled_height,
         line_spacing: cli.line_spacing,
+        margin_top: cli.margin_top,
+        margin_left: cli.margin_left,
     }
 }
 
@@ -1010,6 +1050,30 @@ mod tests {
     }
 
     /// True when parsing *and* resolving fails.
+    #[test]
+    fn margin_flags_and_defaults() {
+        let cli = resolved(&["once", "--text", "x"]);
+        assert_eq!((cli.margin_top, cli.margin_left), (0, 0));
+        let cli = resolved(&[
+            "once",
+            "--text",
+            "x",
+            "--margin-top",
+            "2",
+            "--margin-left",
+            "3",
+        ]);
+        assert_eq!((cli.margin_top, cli.margin_left), (2, 3));
+        assert!(resolved_err(&["once", "--text", "x", "--margin-top", "64"]));
+        assert!(resolved_err(&[
+            "once",
+            "--text",
+            "x",
+            "--margin-left",
+            "128"
+        ]));
+    }
+
     #[test]
     fn text_flag_is_repeatable() {
         let raw = parse_ok(&["once", "--text", "one", "--text", "two"]);

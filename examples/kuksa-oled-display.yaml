@@ -25,6 +25,11 @@ font:
 # Blank lines between two text lines (0 disables the gap).
 line_spacing: 1
 
+# Blank pixel rows above the text and pixel columns left of the text
+# (both default to 0, i.e. flush top-left).
+# margin_top: 0
+# margin_left: 0
+
 # Log level on stderr: error, warn, info (default) or debug.
 # debug also prints the rendered source lines of `once --text`.
 # log: debug

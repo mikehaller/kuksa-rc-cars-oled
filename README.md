@@ -32,7 +32,8 @@ Documentation: [User Guide](docs/user-guide.md) |
   (`--font-file`); the binary needs no font file on the target.
   Bitmap fonts render at their native pixel size; `--font-size` sets
   the em size of scalable fonts.  Text lines start at the first pixel
-  and are spaced by `--line-spacing` blank lines.
+  and are spaced by `--line-spacing` blank lines; `--margin-top` and
+  `--margin-left` add configurable padding (default 0).
 - Configurable page templates (`pages.yaml`) with `${...}` variables,
   formatting, defaults and aliases; the broker watch list is derived
   from the templates.
@@ -57,7 +58,8 @@ Cross-compile a static aarch64 binary into `dist/` using Docker:
 ## Usage
 
 ```text
-kuksa-oled-display [OPTIONS] <COMMAND>
+
+Usage: kuksa-oled-display [OPTIONS] <COMMAND>
 
 Commands:
   serve      run until SIGINT/SIGTERM, rotating pages on the OLED
@@ -68,34 +70,52 @@ Commands:
   clear      turn all OLED pixels off, then exit
 
 Options:
-  --broker <uri>         Kuksa Databroker endpoint (default: http://127.0.0.1:55555)
-  --token <file>         JWT file sent as the auth-token header
-  --bus <n>              I²C bus (default: 1)
-  --oled-addr <0xaddr>   SSD1306 I²C address (default: 0x3C)
-  --oled-width <n>       panel width in pixels (default: 128)
-  --oled-height <n>      panel height in pixels, multiple of 8 (default: 32)
-  --font-name <name>     built-in font compiled into the binary:
-                         'spleen-5x8' (default), 'dejavu-sans',
-                         'tom-thumb', 'tom-thumb-monospace' or
-                         'x11-5x7'
-  --font-file <path>     TTF font file loaded at runtime (cannot be
-                         combined with --font-name)
-  --font-size <px>       em size in pixels for scalable fonts
-                         (default: 7.0; bitmap fonts stay at their
-                         native size)
-  --line-spacing <n>     blank lines between two text lines (default: 1)
-  --renderer <name>      frame output: 'oled' (default), 'console'
-                         (ASCII art on stdout) or 'gif' (animated GIF
-                         to --outfile; serve/once only)
-  --page <name>          page to render: a name from 'pages.yaml'
+  --broker URI         Kuksa Databroker gRPC endpoint
+                         (default http://127.0.0.1:55555)
+  --token FILE         JWT file sent as the auth-token header
+  --bus N              I2C bus for the OLED (default 1)
+  --oled-addr 0xADDR   SSD1306 address (default 0x3c)
+  --oled-width N       panel width in pixels (default 128)
+  --oled-height N      panel height in pixels, multiple of 8
+                         (default 32)
+  --line-spacing N     blank lines between two text lines
+                         (0 disables the gap, default 1)
+  --log LEVEL          log level: error, warn, info (default)
+                         or debug
+  --margin-top N       blank pixel rows above the text
+                         (default 0)
+  --margin-left N      blank pixel columns left of the
+                         text (default 0)
+  --page NAME          page to render: a name from 'pages.yaml'
                          (or built-in 'kuksa'/'system'); serve:
                          pin one page, once: required
-  --text <lines>         (once) render these text lines, '\n' separates
-  --outfile <file>       (dump) output image file (.ppm or .png)
-  --interval <secs>      (serve) refresh interval in seconds (default: 1.0)
-  --page-secs <secs>     (serve) page rotation period (default 5.0; 0 disables rotation)
-  --version              print version and exit
-  -h, --help             this text
+  --text LINES         (once) render these text lines; repeat
+                         the flag for more lines, '\n' splits
+  --outfile FILE       (dump) output image file (.ppm or
+                         .png by extension); with
+                         '--renderer gif' the GIF target
+                         (serve/once)
+  --font-name NAME      built-in font compiled into the binary:
+                         'spleen-5x8' (default), 'tom-thumb',
+                         'tom-thumb-monospace' or 'dejavu-sans'
+  --font-file PATH       TTF font file loaded at runtime (cannot
+                         be combined with --font-name)
+  --font-size PX         font size in pixels (em) for scalable
+                         fonts; built-in bitmap fonts always
+                         render at their native size (default 7.0)
+  --renderer NAME      frame output: 'oled' (default),
+                         'console' (ASCII art on stdout) or
+                         'gif' (animated GIF to --outfile;
+                         serve/once only)
+  --interval SECS      (serve) refresh interval (default 1.0)
+  --page-secs SECS     (serve) page rotation period (default 5.0, 0 = off)
+  --version            print version and exit
+  -h, --help           this text
+
+Settings are optionally read from 'kuksa-oled-display.yaml' in
+the working directory; command-line flags take precedence.
+Page layouts come from 'pages.yaml' (built-in 'kuksa' and
+'system' pages when it is absent).
 ```
 
 Running without a command prints the help text.  On exit (SIGINT/SIGTERM)

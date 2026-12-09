@@ -73,6 +73,8 @@ triangle when the connection is down.
 | `--font-file <path>` | — | TTF font file loaded at runtime. |
 | `--font-size <px>` | `7.0` | Em size for scalable fonts. |
 | `--line-spacing <n>` | `1` | Blank lines between text lines. |
+| `--margin-top <n>` | `0` | Blank pixel rows above the text. |
+| `--margin-left <n>` | `0` | Blank pixel columns left of the text. |
 | `--log <level>` | `info` | Log level: `error`, `warn`, `info`, `debug`. |
 
 Built-in fonts: `spleen-5x8` (default), `dejavu-sans`, `tom-thumb`,
@@ -111,6 +113,8 @@ font:
   # file: /path/to/MyFont.ttf   # runtime TTF (not combinable with name)
   size: 7.0                     # em size for scalable fonts
 line_spacing: 1                 # blank lines between text lines
+margin_top: 0                   # blank pixel rows above the text
+margin_left: 0                  # blank pixel columns left of text
 # log: debug                    # error, warn, info (default) or debug
 # renderer: gif                 # frame output: oled, console or gif
 serve:

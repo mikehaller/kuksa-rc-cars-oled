@@ -22,6 +22,8 @@ impl Default for Config {
             page: None,
             renderer: None,
             line_spacing: default_line_spacing(),
+            margin_top: 0,
+            margin_left: 0,
             log: None,
         }
     }
@@ -52,6 +54,12 @@ pub struct Config {
     /// Blank lines between two text lines (0 disables the gap).
     #[serde(default = "default_line_spacing")]
     pub line_spacing: usize,
+    /// Blank pixel rows above the first text line (default 0).
+    #[serde(default)]
+    pub margin_top: usize,
+    /// Blank pixel columns left of the text (default 0).
+    #[serde(default)]
+    pub margin_left: usize,
     /// Log level: error, warn, info (default) or debug.
     pub log: Option<String>,
 }
