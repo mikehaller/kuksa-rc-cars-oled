@@ -80,6 +80,150 @@ anything failed.
   (default `info`).  `--log debug` additionally prints the rendered
   source lines of `once --text`.
 
+## Reproduced error messages
+
+Every message below was captured with the built release binary (the
+x86_64 workstation build for argument and config errors, the static
+aarch64 build on the Jetson for the hardware cases).  The startup
+line `[info] kuksa-oled-display v0.1.0` and the ASCII art are left
+out of the blocks for brevity.  Exit codes: `2` for argument or
+configuration errors, `1` for runtime failures.
+
+### Argument errors (exit 2)
+
+Unknown option:
+
+```text
+error: unknown argument '--bogus' (try --help)
+```
+
+Invalid log level — the valid names are listed:
+
+```text
+error: invalid log level 'verbose' (valid: error, warn, info, debug) (try --help)
+```
+
+Unknown renderer:
+
+```text
+error: renderer 'foo' is not 'oled', 'console' or 'gif' (try --help)
+```
+
+`once` without content:
+
+```text
+error: 'once' requires --page <name> or --text <lines> (try --help)
+```
+
+A `serve`-only option passed to another command:
+
+```text
+error: --page-secs is only valid for 'serve' (try --help)
+```
+
+A line gap larger than the panel:
+
+```text
+error: --line-spacing 40 exceeds the panel height 32 (try --help)
+```
+
+`dump` / `--renderer gif` without a target:
+
+```text
+error: '--renderer gif' requires --outfile <file> (try --help)
+```
+
+### Configuration errors (exit 2)
+
+Unknown key in `kuksa-oled-display.yaml` — the parser names every
+valid key:
+
+```text
+error: kuksa-oled-display.yaml: unknown field `unknown_key`, expected
+one of `broker`, `token`, `oled`, `font`, `serve`, `page`, `renderer`,
+`line_spacing`, `margin_top`, `margin_left`, `log` at line 2 column 1
+```
+
+Wrong value type:
+
+```text
+error: kuksa-oled-display.yaml: oled: invalid type: integer `5`,
+expected struct OledConfig at line 1 column 7
+error: kuksa-oled-display.yaml: serve.interval: invalid type: string
+"abc", expected f64 at line 2 column 13
+```
+
+Malformed `pages.yaml`:
+
+```text
+error: pages.yaml: pages: invalid type: sequence, expected a map at
+line 2 column 3
+```
+
+Unknown page name (the built-in pages and your `pages.yaml` names are
+accepted, anything else is not):
+
+```text
+error: unknown page 'bogus' (see pages.yaml or --help)
+```
+
+### Runtime failures (exit 1)
+
+Databroker unreachable — `signals` (and every page command) reports
+the endpoint it tried:
+
+```text
+error: cannot list signals: connection to http://127.0.0.1:9 timed out
+```
+
+Check the endpoint (`--broker`), firewall and whether the broker
+uses TLS; the client speaks plain HTTP by default.
+
+Font file missing or unreadable:
+
+```text
+[error] cannot load font: /nonexistent.ttf: No such file or directory (os error 2)
+```
+
+Check `--font-file` / `font.file` and the file permissions; built-in
+names (`--font-name`) never touch the disk.
+
+Output path unwritable (missing directory, permissions):
+
+```text
+[error] cannot write /nope/x.png: No such file or directory (os error 2)
+```
+
+Create the target directory first or pick a writable path.
+
+No OLED hardware (workstation `clear`):
+
+```text
+[error] cannot open /dev/i2c-1: No such file or directory (os error 2) (use 'dump' or '--renderer console' without hardware)
+```
+
+Expected off-target: the process exits with code 1 instead of
+panicking.  On the Jetson the same command succeeds
+(`hardware: OK (SSD1306 at 0x3c on /dev/i2c-1)` in `check`).
+
+### Warnings (exit 0)
+
+A line wider than the panel is clipped at the right edge and warned
+about — with a 339-signal catalog the built-in *system* page's third
+line exceeds 128 px:
+
+```text
+[warn] line 3 reaches 179 px, the panel is 128 px wide: clipping
+```
+
+Choose a narrower font (`--font-name tom-thumb`), a wider panel
+(`--oled-width`), or shorten the template in `pages.yaml`.  More
+lines than the panel shows produce a similar warning:
+
+```text
+[warn] 4 lines do not fit on 3 rows of 128x32
+```
+
 ## Still stuck
 
 Run `serve` with `--renderer console` on the workstation: the ASCII
