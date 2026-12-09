@@ -92,9 +92,10 @@ impl<B: Bus> Ssd1306<B> {
         self.height
     }
 
-    /// Number of GDRAM pages (`height / 8`).
+    /// Number of GDRAM pages (`height` rounded up to a multiple of
+    /// eight), so panels with a short last page still fit.
     pub fn pages(&self) -> usize {
-        self.height / 8
+        self.height.div_ceil(8)
     }
 
     /// Bytes of one full framebuffer (page-major, `width` bytes per page).

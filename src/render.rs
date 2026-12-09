@@ -140,7 +140,9 @@ impl Framebuffer {
     /// Empty framebuffer for the given panel geometry.
     pub fn new(display: &Display) -> Self {
         Self {
-            bytes: vec![0u8; display.width * display.height / 8],
+            // Partial pages included: panels whose height is not a
+            // multiple of eight still address their last (short) page.
+            bytes: vec![0u8; display.width * display.height.div_ceil(8)],
             width: display.width,
             height: display.height,
         }
@@ -516,6 +518,165 @@ mod tests {
         let font = test_font();
         let ink = fonts::text_width("297 VSS Signals 6 Actors", &font);
         assert!(TEXT_X + ink <= Display::default().width as i32);
+    }
+
+    /// Panel geometries the renderer must cope with, including
+    /// heights that are not a multiple of eight (short last page).
+    const PANELS: [(usize, usize); 6] = [
+        (128, 32),
+        (128, 64),
+        (256, 64),
+        (396, 484),
+        (450, 450),
+        (410, 502),
+    ];
+
+    #[test]
+    fn renders_on_every_panel_geometry() {
+        for (w, h) in PANELS {
+            let display = Display {
+                width: w,
+                height: h,
+                line_spacing: 1,
+            };
+            let fb = render(&sample(), &display, &test_font());
+            assert_eq!(
+                fb.bytes.len(),
+                w * h.div_ceil(8),
+                "{}x{} framebuffer size",
+                w,
+                h
+            );
+            assert!(fb.bytes.iter().any(|&b| b != 0), "{}x{} stays empty", w, h);
+            // The console art never grows beyond the frame.
+            let art = fb.to_ascii();
+            assert_eq!(art.lines().count(), h, "{}x{} art rows", w, h);
+            assert!(
+                art.lines().all(|l| l.chars().count() == w),
+                "{}x{} art columns",
+                w,
+                h
+            );
+        }
+    }
+
+    #[test]
+    fn every_font_renders_single_and_multiline_text() {
+        for name in crate::fonts::built_in_names() {
+            let font = crate::fonts::built_in_font(name, 8.0).unwrap();
+            let single = render(
+                &Frame::new(vec![Line::Full("OLED".into())], None),
+                &Display::default(),
+                &font,
+            );
+            let multi = render(
+                &Frame::new(
+                    vec![Line::Full("one".into()), Line::Full("two".into())],
+                    None,
+                ),
+                &Display::default(),
+                &font,
+            );
+            for (label, fb) in [("single", single), ("multi", multi)] {
+                assert!(
+                    fb.bytes.iter().any(|&b| b != 0),
+                    "font {} renders {} line(s) empty",
+                    name,
+                    label
+                );
+                let art = fb.to_ascii();
+                assert_eq!(art.lines().count(), 32, "font {} {} art rows", name, label);
+                assert!(art.lines().all(|l| l.chars().count() == 128));
+            }
+        }
+        // The files in assets/ are the ones compiled in; load them
+        // directly as well.
+        let assets = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets");
+        let mut ttf = 0;
+        for entry in std::fs::read_dir(assets).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().and_then(|e| e.to_str()) == Some("ttf") {
+                Font::from_path(&path, 8.0).unwrap();
+                ttf += 1;
+            }
+        }
+        assert_eq!(ttf, crate::fonts::built_in_names().len());
+    }
+
+    #[test]
+    fn overlong_text_is_clipped_to_the_frame() {
+        // A line far wider than the panel: pixels past the right edge
+        // are dropped, the frame stays exactly its own size.
+        let long = "x".repeat(300);
+        let fb = render(
+            &Frame::new(vec![Line::Full(long)], None),
+            &Display::default(),
+            &test_font(),
+        );
+        let art = fb.to_ascii();
+        assert_eq!(art.lines().count(), 32);
+        assert!(art.lines().all(|l| l.chars().count() == 128));
+        assert!(fb.bytes.iter().any(|&b| b != 0));
+    }
+
+    #[test]
+    fn three_ten_px_lines_with_two_gaps_fill_32px() {
+        // DejaVu at an em size whose ASCII ink is exactly 10 px; with a
+        // 1 px gap the pitch is 11 px, so a 32 px panel fits exactly
+        // three lines plus two gaps.
+        let display = Display {
+            width: 128,
+            height: 32,
+            line_spacing: 1,
+        };
+        let ink_row = |fb: &Framebuffer, y: usize| {
+            (0..128).any(|x| fb.bytes[(y / 8) * 128 + x] >> (y % 8) & 1 == 1)
+        };
+        // The first em size whose ASCII ink box is exactly 10 px high.
+        let mut chosen = None;
+        for em in (80..=200).map(|v| v as f32 / 10.0) {
+            let font = crate::fonts::built_in_font("dejavu-sans", em).unwrap();
+            if font.text_height() == 10 {
+                chosen = Some(font);
+                break;
+            }
+        }
+        let font = chosen.expect("a 10 px ink size exists");
+        // Where the font puts the first ink row (baseline rounding can
+        // shift it by a pixel); the pitch arithmetic is what matters.
+        let probe = render(
+            &Frame::new(vec![Line::Full("A".into())], None),
+            &display,
+            &font,
+        );
+        let first = (0..32).find(|&y| ink_row(&probe, y)).expect("font has ink");
+        let frame = Frame::new(vec![Line::Full("AAAAAAAA".into()); 5], None);
+        let fb = render(&frame, &display, &font);
+        assert_eq!(font.text_height(), 10);
+        assert!(ink_row(&fb, first), "line 1 starts at row {}", first);
+        assert!(
+            !ink_row(&fb, first + 10),
+            "row {} is the first gap",
+            first + 10
+        );
+        assert!(
+            ink_row(&fb, first + 11),
+            "line 2 starts at row {}",
+            first + 11
+        );
+        assert!(
+            !ink_row(&fb, first + 21),
+            "row {} is the second gap",
+            first + 21
+        );
+        assert!(
+            ink_row(&fb, first + 22),
+            "line 3 starts at row {}",
+            first + 22
+        );
+        // 3 lines x 10 px ink + 2 gaps x 1 px = 32 px: the pitch adds
+        // up so that exactly three lines fit and a fourth does not.
+        assert_eq!((32 + 1) / (font.text_height() as i32 + 1), 3);
     }
 }
 
