@@ -163,7 +163,9 @@ the VSS catalog render as `!ERR` (unless a default is given). A literal
 dollar sign is written `\$`, a backslash as `\\`.
 
 Only the signals referenced by the templates are kept; unknown page
-names are rejected at startup.
+names are rejected at startup.  The full reference — format grammar,
+defaults, aliases, the resolution/error matrix and unsupported
+constructs — lives in [page configuration](page-configuration.md).
 
 ## Commands
 
@@ -254,6 +256,8 @@ sudo systemctl enable --now kuksa-oled-display
 
 ## See also
 
+- [Page configuration](page-configuration.md) — the `${...}` template
+  language: variables, formatting, defaults, aliases, error matrix.
 - [Command reference](commands.md) — every command with real console
   output from a workstation and a Jetson.
 - [Architecture](architecture.md), [Integration test](integrationtest.md)

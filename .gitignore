@@ -1,4 +1,11 @@
+# Build artifacts.
 /target
+
+# Output of build-aarch64.sh (static aarch64 binaries).
 /dist
+
+# Private working notes; never part of the public tree.
 /TODO*
+
+# Local tool caches.
 .ruff_cache
