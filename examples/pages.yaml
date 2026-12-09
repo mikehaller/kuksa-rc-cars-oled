@@ -1,0 +1,28 @@
+# Example page configuration for kuksa-oled-display.
+# Copy it into the working directory as "pages.yaml"; when the file is
+# absent the built-in pages (kuksa, system) are used.  Unknown keys are
+# a hard error.
+
+# Static name/value pairs, usable as ${name}.
+parameter:
+  car: RC-Car 1
+  fleet: depot
+
+# Shortcuts: name -> template body, usable as ${name}.
+aliases:
+  speed: ${Vehicle.Speed:.1f}
+  voltage: ${Vehicle.LowVoltageBattery.CurrentVoltage:.1f}
+
+# One template per page; pages rotate alphabetically.  Variables use
+# the ${...} syntax (see docs/user-guide.md): formatting with :.2f,
+# defaults with %--, [unit] accessors and !ERR for paths missing from
+# the VSS catalog.
+pages:
+  overview: |
+    ${car} (${fleet})
+    Speed ${speed} km/h
+    BAT ${voltage} V
+  battery: |
+    BAT  ${Vehicle.LowVoltageBattery.CurrentVoltage:.1f%--} V
+    CUR  ${Vehicle.LowVoltageBattery.CurrentCurrent:.2f%--} A
+    PWR  ${Vehicle.LowVoltageBattery.CurrentPower:.0f%--} W

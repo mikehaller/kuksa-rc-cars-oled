@@ -1,0 +1,37 @@
+# Example configuration file for kuksa-oled-display.
+# Copy it into the working directory as "kuksa-oled-display.yaml";
+# every field is optional and the defaults are compiled in.
+# Command-line flags override this file.
+
+# Databroker gRPC endpoint (plain TCP; TLS not supported).
+broker: http://127.0.0.1:55555
+
+# JWT file sent as the "auth-token" header (optional).
+# token: /etc/kuksa/auth-token.jwt
+
+oled:
+  bus: 1            # /dev/i2c-<bus>
+  addr: "0x3c"      # hex string or integer
+  width: 128        # panel width in pixels
+  height: 32        # panel height in pixels, multiple of 8
+
+font:
+  # Built-in font: spleen-5x8 (default), dejavu-sans, tom-thumb,
+  # tom-thumb-monospace or x11-5x7.  Bitmap fonts ignore "size".
+  name: spleen-5x8
+  # file: /usr/share/fonts/truetype/MyFont.ttf   # runtime TTF, no name
+  # size: 7.0                                    # em size, scalable fonts
+
+# Blank lines between two text lines (0 disables the gap).
+line_spacing: 1
+
+# Frame output: "oled" (default), "console" or "gif" (gif needs
+# --outfile on the command line).
+# renderer: console
+
+# Pin one page instead of rotating (a pages.yaml name or a built-in).
+# page: system
+
+serve:
+  interval: 1.0     # refresh interval in seconds
+  page_secs: 5.0    # page rotation period in seconds (0 disables)
