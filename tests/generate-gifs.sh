@@ -26,7 +26,7 @@ mkdir -p "$OUT"
 TEXT='KuKsa OLED\nSpeed 42.0 km/h\nBattery 87 %'
 
 echo "generating font samples (native sizes)"
-for font in tom-thumb tom-thumb-monospace spleen-5x8; do
+for font in tom-thumb tom-thumb-monospace spleen-5x8 x11-5x7; do
     "$BIN" once --text "$TEXT" --font-name "$font" \
         --renderer gif --outfile "$OUT/font-$font.gif"
 done

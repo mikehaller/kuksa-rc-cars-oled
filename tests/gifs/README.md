@@ -6,9 +6,12 @@ hardware.  White pixels on black, like the panel.
 
 | File | Content |
 |------|---------|
-| `font-<name>.gif` | sample text in each built-in font at its native size (DejaVu Sans at em 12 on a 128x64 panel) |
+| `font-<name>.gif` | sample text in each built-in font at its native size |
 | `page-*.gif` | live pages from the integration test |
 | `rotation.gif` | animated page rotation + blinking icon |
+
+Bitmap fonts render at their native pixel size; DejaVu Sans is
+scalable, its sample uses em 12 on a 128x64 panel.
 
 Regenerate:
 

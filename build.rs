@@ -14,11 +14,12 @@ use std::path::Path;
 /// in pixels).  The native em size renders a bitmap font at exactly one
 /// pixel per design pixel — the only size that stays crisp; 0 marks a
 /// scalable font, which honors the requested `--font-size` instead.
-const FONTS: [(&str, &str, u16); 4] = [
+const FONTS: [(&str, &str, u16); 5] = [
     ("dejavu-sans", "DejaVuSans.ttf", 0),
     ("tom-thumb", "tom-thumb.ttf", 16),
     ("tom-thumb-monospace", "tom-thumb-monospace.ttf", 16),
     ("spleen-5x8", "spleen-5x8.ttf", 8),
+    ("x11-5x7", "x11-5x7.ttf", 8),
 ];
 
 fn ident(name: &str) -> String {

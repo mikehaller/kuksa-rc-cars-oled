@@ -70,7 +70,8 @@ follows the configured panel geometry (`Display`).
 Text is rasterized at runtime with fontdue/ttf-parser from the
 configured TrueType font.  Four fonts are compiled into the binary as
 generated Rust source by `build.rs` (DejaVu Sans, Tom Thumb, Tom
-Thumb Monospace and Spleen 5x8 from `assets/`), so the binary needs no
+Thumb Monospace, Spleen 5x8 and X11 5x7 from `assets/`), so the binary
+needs no
 font file on the target; any other TTF file can be loaded at runtime
 via `--font-file` or the config file.  Bitmap fonts (Spleen, Tom Thumb)
 render at their native design size so every pixel stays crisp;

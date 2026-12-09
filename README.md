@@ -25,10 +25,10 @@ Documentation: [User Guide](docs/user-guide.md) |
 
 - Lean, dependency-light Rust implementation (tonic/prost gRPC client).
 - SSD1306 driver with page addressing; configurable I²C bus and address.
-- Runtime TTF rasterization (fontdue): four fonts are compiled into
+- Runtime TTF rasterization (fontdue): five fonts are compiled into
   the binary as generated Rust source (Spleen 5x8 — the default — plus
-  DejaVu Sans, Tom Thumb and Tom Thumb Monospace, selected with
-  `--font-name`), and any other TTF file can be loaded at runtime
+  DejaVu Sans, Tom Thumb, Tom Thumb Monospace and X11 5x7, selected
+  with `--font-name`), and any other TTF file can be loaded at runtime
   (`--font-file`); the binary needs no font file on the target.
   Bitmap fonts render at their native pixel size; `--font-size` sets
   the em size of scalable fonts.  Text lines start at the first pixel
@@ -76,7 +76,8 @@ Options:
   --oled-height <n>      panel height in pixels, multiple of 8 (default: 32)
   --font-name <name>     built-in font compiled into the binary:
                          'spleen-5x8' (default), 'dejavu-sans',
-                         'tom-thumb' or 'tom-thumb-monospace'
+                         'tom-thumb', 'tom-thumb-monospace' or
+                         'x11-5x7'
   --font-file <path>     TTF font file loaded at runtime (cannot be
                          combined with --font-name)
   --font-size <px>       em size in pixels for scalable fonts

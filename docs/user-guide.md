@@ -71,12 +71,12 @@ triangle when the connection is down.
 | `--oled-height <n>` | `32` | Panel height in pixels (multiple of 8). |
 | `--font-name <name>` | `spleen-5x8` | Built-in font (compiled in). |
 | `--font-file <path>` | — | TTF font file loaded at runtime. |
-| `--font-size <px>` | `7.0` | Em size for scalable fonts (bitmap fonts stay native). |
-| `--line-spacing <n>` | `1` | Blank lines between two text lines (0 disables the gap). |
+| `--font-size <px>` | `7.0` | Em size for scalable fonts. |
+| `--line-spacing <n>` | `1` | Blank lines between text lines. |
 
-Built-in fonts: `spleen-5x8` (default), `dejavu-sans`, `tom-thumb` and
-`tom-thumb-monospace` — all compiled into the binary, so no font file
-is needed on the target.  `--font-name` and `--font-file` are mutually
+Built-in fonts: `spleen-5x8` (default), `dejavu-sans`, `tom-thumb`,
+`tom-thumb-monospace` and `x11-5x7` — all compiled into the binary, so
+no font file is needed on the target.  `--font-name` and `--font-file` are mutually
 exclusive.  Bitmap fonts always render at their native pixel size; for
 scalable fonts `--font-size` is the em size in pixels.  A text line is
 one font-height tall plus `--line-spacing` blank lines, and the first
