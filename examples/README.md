@@ -2,10 +2,10 @@
 
 Two sample files for `kuksa-oled-display`:
 
-| File | Deploy as | Purpose |
-|------|-----------|---------|
-| `kuksa-oled-display.yaml` | working directory, same name | Optional program configuration; every field is optional, defaults are compiled in. |
-| `pages.yaml` | working directory, same name | Page templates; the built-in pages are used when it is absent. |
+| File | Purpose |
+|------|---------|
+| `kuksa-oled-display.yaml` | Optional program config; all fields optional. |
+| `pages.yaml` | Page templates; built-ins are used when absent. |
 
 Copy the files you want into the directory the program runs in:
 
