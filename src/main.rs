@@ -35,7 +35,7 @@ use kuksa_oled_display::i2c::I2cBus;
 use kuksa_oled_display::oled::Ssd1306;
 use kuksa_oled_display::pages::{self, PageSet};
 use kuksa_oled_display::render::{self, render, Display, Framebuffer};
-use kuksa_oled_display::{log, log_debug, log_info};
+use kuksa_oled_display::{log, log_debug, log_error, log_info};
 
 static STOP: AtomicBool = AtomicBool::new(false);
 
@@ -632,16 +632,29 @@ fn display(cli: &Cli) -> Display {
 }
 
 /// Open the I2C bus and initialize the SSD1306 panel.
+///
+/// Missing or broken hardware is a runtime condition, not a bug: the
+/// process exits with code 1 and a clear error instead of panicking.
 fn open_panel(cli: &Cli) -> Ssd1306<I2cBus> {
-    let bus = I2cBus::open(cli.bus).unwrap_or_else(|e| {
-        panic!(
-            "cannot open /dev/i2c-{}: {} (use 'dump' for a debug frame)",
-            cli.bus, e
-        )
-    });
+    let bus = match I2cBus::open(cli.bus) {
+        Ok(bus) => bus,
+        Err(e) => {
+            log_error!(
+                "cannot open /dev/i2c-{}: {} (use 'dump' or '--renderer console' without hardware)",
+                cli.bus,
+                e
+            );
+            std::process::exit(1);
+        }
+    };
     let d = display(cli);
-    Ssd1306::new(bus, cli.oled_addr, d.width, d.height)
-        .unwrap_or_else(|e| panic!("SSD1306 init failed: {}", e))
+    match Ssd1306::new(bus, cli.oled_addr, d.width, d.height) {
+        Ok(panel) => panel,
+        Err(e) => {
+            log_error!("SSD1306 init failed: {}", e);
+            std::process::exit(1);
+        }
+    }
 }
 
 /// Load `pages.yaml` (or the built-in defaults); exit on a malformed file.
