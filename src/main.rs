@@ -238,7 +238,7 @@ fn resolve(raw: &RawCli, cfg: &config::Config) -> Result<Cli, String> {
         )
         .ok_or_else(|| {
             format!(
-                "invalid log level '{}' ({}: error, warn, info, debug)",
+                "invalid log level '{}' (valid: {})",
                 raw.log.as_deref().unwrap_or("?"),
                 log::Level::NAMES
             )
@@ -712,7 +712,13 @@ fn load_font(cli: &Cli) -> Font {
         (None, None) => fonts::built_in_font(fonts::DEFAULT_FONT_NAME, size),
         (Some(_), Some(_)) => unreachable!("mutually exclusive, validated in resolve"),
     };
-    font.unwrap_or_else(|e| panic!("cannot load font: {}", e))
+    match font {
+        Ok(font) => font,
+        Err(e) => {
+            log_error!("cannot load font: {}", e);
+            std::process::exit(1);
+        }
+    }
 }
 
 /// Debug panel that prints frames as ASCII art instead of driving a
@@ -897,7 +903,10 @@ fn cmd_dump(cli: &Cli) {
     } else {
         frame.to_ppm()
     };
-    std::fs::write(&path, data).unwrap_or_else(|e| panic!("cannot write {}: {}", path, e));
+    if let Err(e) = std::fs::write(&path, data) {
+        log_error!("cannot write {}: {}", path, e);
+        std::process::exit(1);
+    }
     eprintln!("wrote {} (page {})", path, page);
 }
 
@@ -934,10 +943,17 @@ fn cmd_once(cli: &Cli) {
     let framebuffer = render(&frame, &display(cli), &font);
     if cli.renderer == Renderer::Gif {
         let path = PathBuf::from(cli.outfile.clone().expect("validated by resolve"));
-        let data = render::to_gif(&[framebuffer], 10)
-            .unwrap_or_else(|e| panic!("GIF encoding failed: {}", e));
-        std::fs::write(&path, data)
-            .unwrap_or_else(|e| panic!("cannot write {}: {}", path.display(), e));
+        let data = match render::to_gif(&[framebuffer], 10) {
+            Ok(data) => data,
+            Err(e) => {
+                log_error!("GIF encoding failed: {}", e);
+                std::process::exit(1);
+            }
+        };
+        if let Err(e) = std::fs::write(&path, data) {
+            log_error!("cannot write {}: {}", path.display(), e);
+            std::process::exit(1);
+        }
         eprintln!("wrote {} (1 frame)", path.display());
         return;
     }
