@@ -5,7 +5,7 @@
 //! Layout: the line pitch follows the font — the ASCII ink height plus
 //! the configured line spacing — and the first ink row starts at pixel
 //! row 0 with no left margin.  Glyphs are rasterized at runtime from
-//! the configured TTF font (see `font.rs`).  Each
+//! the configured TTF font (see `fonts/`).  Each
 //! line is either a full string or a *pair*: label on the left
 //! (truncated with ".." if too long), value right-aligned so it is never
 //! cut.  An optional status icon (check mark / warning triangle) blinks
@@ -15,6 +15,7 @@ use gif::{Encoder as GifEncoder, Frame as GifFrame, Repeat as GifRepeat};
 use png::{ColorType, Encoder};
 
 use crate::fonts::{self, Font};
+use crate::log_warn;
 
 /// Left text margin — zero, so text starts at the first pixel.
 pub const TEXT_X: i32 = 0;
@@ -315,6 +316,39 @@ pub fn render(frame: &Frame, display: &Display, font: &Font) -> Framebuffer {
     let right_x = display.width as i32 - RIGHT_MARGIN;
     let pitch = font.text_height() as i32 + display.line_spacing as i32;
     let rows = ((display.height as i32 + display.line_spacing as i32) / pitch).max(1);
+    // Warn about content the panel cannot show: lines beyond the panel
+    // height are skipped and wider lines are clipped at the edge, so
+    // say so instead of failing silently.
+    if frame.lines.len() > rows as usize {
+        log_warn!(
+            "{} lines do not fit on {} rows of {}x{}",
+            frame.lines.len(),
+            rows,
+            display.width,
+            display.height
+        );
+    }
+    for (i, line) in frame.lines.iter().enumerate() {
+        let right = match line {
+            Line::Full(text) => fonts::text_width(text, font),
+            Line::Pair(label, value) => {
+                fonts::text_width(label, font) + PAIR_GAP + fonts::text_width(value, font)
+            }
+            Line::Cells(cells) => cells
+                .iter()
+                .map(|(x, text)| *x + fonts::text_width(text, font))
+                .max()
+                .unwrap_or(0),
+        };
+        if right > display.width as i32 {
+            log_warn!(
+                "line {} reaches {} px, the panel is {} px wide: clipping",
+                i + 1,
+                right,
+                display.width
+            );
+        }
+    }
     for (i, line) in frame.lines.iter().enumerate().take(rows as usize) {
         let baseline = font.baseline0() + i as i32 * pitch;
         match line {
