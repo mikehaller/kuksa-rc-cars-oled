@@ -35,7 +35,7 @@ use kuksa_oled_display::i2c::I2cBus;
 use kuksa_oled_display::oled::Ssd1306;
 use kuksa_oled_display::pages::{self, PageSet};
 use kuksa_oled_display::render::{self, render, Display, Framebuffer};
-use kuksa_oled_display::{log, log_debug, log_error, log_info};
+use kuksa_oled_display::{log, log_debug, log_error, log_info, log_warn};
 
 static STOP: AtomicBool = AtomicBool::new(false);
 
@@ -153,6 +153,9 @@ struct RawCli {
     font_size: Option<f32>,
     /// Frame output target: 'oled' (default) or 'console'.
     renderer: Option<String>,
+    /// Process niceness for the serve loop (lower priority on shared
+    /// or embedded systems; 0 keeps the inherited priority).
+    nice: Option<i64>,
 }
 
 /// Resolved settings: CLI flags override the config file, the config
@@ -193,6 +196,8 @@ struct Cli {
     renderer: Renderer,
     /// Global log level (default info).
     log_level: log::Level,
+    /// Process niceness for the serve loop (default 10).
+    nice: i64,
 }
 
 /// Merge raw CLI flags over the config file and validate the result.
@@ -251,7 +256,14 @@ fn resolve(raw: &RawCli, cfg: &config::Config) -> Result<Cli, String> {
             Some(name) => Renderer::parse(name)
                 .ok_or_else(|| format!("renderer '{}' is not 'oled', 'console' or 'gif'", name))?,
         },
+        nice: raw.nice.unwrap_or(cfg.nice),
     };
+    // Nice values: 0..=19 — only lowering the priority is supported
+    // (raising it needs extra privileges and is no embedded-friendly
+    // default anyway).
+    if !(0..=19).contains(&cli.nice) {
+        return Err(format!("--nice {} is out of range 0..=19", cli.nice));
+    }
     // The line gap must not exceed the panel height.
     if cli.line_spacing > cli.oled_height {
         return Err(format!(
@@ -383,6 +395,7 @@ fn parse(argv: &[String]) -> Result<ParseResult, String> {
                     | "--text"
                     | "--outfile"
                     | "--renderer"
+                    | "--nice"
             ) {
                 i += 1;
             } else if !matches!(arg, "-h" | "--help" | "-V" | "--version") {
@@ -426,6 +439,7 @@ fn parse(argv: &[String]) -> Result<ParseResult, String> {
         font_file: None,
         font_size: None,
         renderer: None,
+        nice: None,
     };
     i = 0;
     while i < argv.len() {
@@ -504,6 +518,7 @@ fn parse(argv: &[String]) -> Result<ParseResult, String> {
                 cli.outfile = next("--outfile", &mut fail);
             }
             "--renderer" => cli.renderer = next("--renderer", &mut fail),
+            "--nice" => cli.nice = next("--nice", &mut fail).and_then(|v| v.parse().ok()),
             other if !other.starts_with('-') => {} // the command itself
             other => fail = Some(format!("unknown argument '{}'", other)),
         }
@@ -570,6 +585,9 @@ fn print_help() {
          \x20                        serve/once only)\n\
          \x20 --interval SECS      (serve) refresh interval (default 1.0)\n\
          \x20 --page-secs SECS     (serve) page rotation period (default 5.0, 0 = off)\n\
+         \x20 --nice N             (serve) lower the process priority (0..=19,\n\
+         \x20                        default 10) so the display loop runs as\n\
+         \x20                        low-priority on embedded systems\n\
          \x20 --version            print version and exit\n\
          \x20 -h, --help           this text\n\
          \n\
@@ -783,9 +801,29 @@ impl Panel for GifPanel {
     }
 }
 
+/// Lower the process priority (best effort) so the display loop yields
+/// CPU to other workloads on shared or embedded systems.  Only ever
+/// lowers the priority; failures are non-fatal.
+fn lower_priority(nice: i64) {
+    if nice == 0 {
+        return;
+    }
+    let rc = unsafe { libc::setpriority(libc::PRIO_PROCESS, 0, nice as libc::c_int) };
+    if rc < 0 {
+        log_warn!(
+            "cannot lower process priority to nice {}: {} (continuing)",
+            nice,
+            io::Error::last_os_error()
+        );
+    } else {
+        log_debug!("process priority lowered to nice {}", nice);
+    }
+}
+
 /// `serve`: render pages on the OLED until SIGINT/SIGTERM.
 fn cmd_serve(cli: &Cli) {
     install_signal_handlers();
+    lower_priority(cli.nice);
     let pages = load_pages();
     check_page(&pages, cli.page.as_ref());
     let state = spawn_broker(cli, &pages);
@@ -1116,6 +1154,18 @@ mod tests {
         )
         .expect("valid");
         assert_eq!(cli.text.as_deref(), Some("one\\ntwo"));
+    }
+
+    #[test]
+    fn nice_flag_and_default() {
+        // Default: lower the serve loop's priority (embedded-friendly).
+        let cli = resolved(&["serve"]);
+        assert_eq!(cli.nice, 10);
+        let cli = resolved(&["serve", "--nice", "3"]);
+        assert_eq!(cli.nice, 3);
+        // Out-of-range values are rejected (only lowering is allowed).
+        assert!(resolved_err(&["serve", "--nice", "25"]));
+        assert!(resolved_err(&["serve", "--nice", "-1"]));
     }
 
     #[test]

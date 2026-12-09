@@ -54,15 +54,17 @@ struct Inner {
     connected: AtomicBool,
     /// Cumulative datapoint notifications since (re)connect.
     updates: AtomicU64,
-    /// Latest value of every watched signal (display strings).
+    /// Latest value of every watched signal (display strings).  Only
+    /// the few watched signals live here, so snapshots copy a small map
+    /// (the large catalog/units maps are shared via `Arc` instead).
     values: Mutex<HashMap<String, String>>,
     /// Signals whose latest value is kept (derived from the page
     /// templates); everything else is only counted for the rate.
     watch: Mutex<HashSet<String>>,
     /// All paths of the metadata catalog (for `!ERR` detection).
-    catalog: Mutex<HashSet<String>>,
+    catalog: Mutex<Arc<HashSet<String>>>,
     /// Unit of every catalog path (for `${path[unit]}`).
-    units: Mutex<HashMap<String, String>>,
+    units: Mutex<Arc<HashMap<String, String>>>,
 }
 
 /// Immutable snapshot of the broker state for one rendered frame.
@@ -75,10 +77,11 @@ pub struct State {
     pub updates: u64,
     /// Latest watched-signal values (see [`State::value`]).
     pub values: HashMap<String, String>,
-    /// All paths of the metadata catalog.
-    pub catalog: HashSet<String>,
+    /// All paths of the metadata catalog.  Shared with the broker state
+    /// (`Arc`), so snapshots only bump a refcount.
+    pub catalog: Arc<HashSet<String>>,
     /// Unit of every catalog path.
-    pub units: HashMap<String, String>,
+    pub units: Arc<HashMap<String, String>>,
 }
 
 impl Default for BrokerState {
@@ -99,8 +102,8 @@ impl BrokerState {
                 updates: AtomicU64::new(0),
                 values: Mutex::new(HashMap::new()),
                 watch: Mutex::new(HashSet::new()),
-                catalog: Mutex::new(HashSet::new()),
-                units: Mutex::new(HashMap::new()),
+                catalog: Mutex::new(Arc::new(HashSet::new())),
+                units: Mutex::new(Arc::new(HashMap::new())),
             }),
         }
     }
@@ -144,17 +147,17 @@ impl BrokerState {
     }
 
     pub fn set_catalog(&self, paths: &[String]) {
-        let mut catalog = self.inner.catalog.lock().unwrap();
-        catalog.clear();
-        catalog.extend(paths.iter().cloned());
+        *self.inner.catalog.lock().unwrap() =
+            Arc::new(paths.iter().cloned().collect::<HashSet<_>>());
     }
 
     pub fn set_units(&self, units: &[(String, String)]) {
-        let mut map = self.inner.units.lock().unwrap();
-        map.clear();
-        for (path, unit) in units {
-            map.insert(path.clone(), unit.clone());
-        }
+        *self.inner.units.lock().unwrap() = Arc::new(
+            units
+                .iter()
+                .map(|(path, unit)| (path.clone(), unit.clone()))
+                .collect::<HashMap<_, _>>(),
+        );
     }
 
     /// Consistent-enough snapshot for one rendered frame.

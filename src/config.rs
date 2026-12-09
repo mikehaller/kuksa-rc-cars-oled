@@ -25,6 +25,7 @@ impl Default for Config {
             margin_top: 0,
             margin_left: 0,
             log: None,
+            nice: default_nice(),
         }
     }
 }
@@ -62,6 +63,14 @@ pub struct Config {
     pub margin_left: usize,
     /// Log level: error, warn, info (default) or debug.
     pub log: Option<String>,
+    /// Process niceness for the serve loop (0..=19, default 10; 0 keeps
+    /// the inherited priority).
+    #[serde(default = "default_nice")]
+    pub nice: i64,
+}
+
+fn default_nice() -> i64 {
+    10
 }
 
 /// OLED panel settings.
@@ -182,6 +191,15 @@ mod tests {
         assert_eq!(c.serve.interval, 1.0);
         assert_eq!(c.serve.page_secs, 5.0);
         assert_eq!(c.page, None);
+        assert_eq!(c.nice, 10);
+    }
+
+    #[test]
+    fn nice_config_and_default() {
+        let c: Config = serde_yaml_ng::from_str("nice: 3\n").unwrap();
+        assert_eq!(c.nice, 3);
+        let c: Config = serde_yaml_ng::from_str("\n").unwrap();
+        assert_eq!(c.nice, 10);
     }
 
     #[test]
