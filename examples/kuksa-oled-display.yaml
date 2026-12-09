@@ -25,6 +25,10 @@ font:
 # Blank lines between two text lines (0 disables the gap).
 line_spacing: 1
 
+# Log level on stderr: error, warn, info (default) or debug.
+# debug also prints the rendered source lines of `once --text`.
+# log: debug
+
 # Frame output: "oled" (default), "console" or "gif" (gif needs
 # --outfile on the command line).
 # renderer: console

@@ -81,10 +81,11 @@ echo "starting provider (mock backend)"
 ) &
 PROVIDER_PID=$!
 
-# `once --renderer console` prints the ASCII art on stdout and the
-# source text lines on stderr; the checks below use the text lines.
+# `once --renderer console` prints the ASCII art on stdout; the source
+# text lines are debug logs on stderr, so --log debug exposes them for
+# the checks below.
 page_text() {
-    "$BIN" --broker "$BROKER" once --page "$1" --renderer console 2>&1 >/dev/null
+    "$BIN" --broker "$BROKER" --log debug once --page "$1" --renderer console 2>&1 >/dev/null
 }
 
 # Wait until the provider publishes values (mock voltage is 12.2 V).
@@ -128,7 +129,7 @@ pages:
     VBAT ${Vehicle.LowVoltageBattery.CurrentVoltage:.1f}${unit}
     UPD  ${rate}/s
 EOF
-OUT="$(cd "$WORK/pages" && "$BIN" --broker "$BROKER" once --page itest --renderer console 2>&1 >/dev/null)"
+OUT="$(cd "$WORK/pages" && "$BIN" --broker "$BROKER" --log debug once --page itest --renderer console 2>&1 >/dev/null)"
 echo "$OUT" | grep -qE "VBAT [0-9]" || fail "custom page has no formatted voltage"
 echo "$OUT" | grep -qE "UPD +[0-9]+/s" || fail "custom page has no update rate"
 

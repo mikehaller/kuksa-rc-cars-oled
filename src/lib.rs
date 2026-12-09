@@ -11,6 +11,7 @@ pub mod broker;
 pub mod config;
 pub mod fonts;
 pub mod i2c;
+pub mod log;
 pub mod oled;
 pub mod pages;
 pub mod render;

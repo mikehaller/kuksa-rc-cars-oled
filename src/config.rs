@@ -22,6 +22,7 @@ impl Default for Config {
             page: None,
             renderer: None,
             line_spacing: default_line_spacing(),
+            log: None,
         }
     }
 }
@@ -51,6 +52,8 @@ pub struct Config {
     /// Blank lines between two text lines (0 disables the gap).
     #[serde(default = "default_line_spacing")]
     pub line_spacing: usize,
+    /// Log level: error, warn, info (default) or debug.
+    pub log: Option<String>,
 }
 
 /// OLED panel settings.

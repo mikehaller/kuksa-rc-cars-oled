@@ -75,9 +75,14 @@ anything failed.
   `serve`.
 - **`exit 2`** — argument or config error (the message says which);
   `exit 1` — a runtime check failed.
+- **Nothing on stdout although the panel lights up** — messages go to
+  stderr; raise or lower them with `--log error|warn|info|debug`
+  (default `info`).  `--log debug` additionally prints the rendered
+  source lines of `once --text`.
 
 ## Still stuck
 
 Run `serve` with `--renderer console` on the workstation: the ASCII
 rendering shows exactly what the panel would display, which separates
-rendering problems from I2C/panel problems.
+rendering problems from I2C/panel problems.  Add `--log debug` to see
+operational details (including the rendered source lines) on stderr.

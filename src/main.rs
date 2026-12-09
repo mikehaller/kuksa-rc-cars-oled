@@ -35,6 +35,7 @@ use kuksa_oled_display::i2c::I2cBus;
 use kuksa_oled_display::oled::Ssd1306;
 use kuksa_oled_display::pages::{self, PageSet};
 use kuksa_oled_display::render::{self, render, Display, Framebuffer};
+use kuksa_oled_display::{log, log_debug, log_info};
 
 static STOP: AtomicBool = AtomicBool::new(false);
 
@@ -128,6 +129,8 @@ struct RawCli {
     oled_height: Option<usize>,
     /// Blank lines between two text lines.
     line_spacing: Option<usize>,
+    /// Log level name (error/warn/info/debug).
+    log: Option<String>,
     /// `serve` only: refresh interval in seconds.
     interval: Option<f64>,
     /// `serve` only: page rotation period in seconds (0 disables).
@@ -180,6 +183,8 @@ struct Cli {
     font_size: f32,
     /// Frame output target.
     renderer: Renderer,
+    /// Global log level (default info).
+    log_level: log::Level,
 }
 
 /// Merge raw CLI flags over the config file and validate the result.
@@ -211,6 +216,19 @@ fn resolve(raw: &RawCli, cfg: &config::Config) -> Result<Cli, String> {
         text: raw.text.clone(),
         outfile: raw.outfile.clone(),
         line_spacing: raw.line_spacing.unwrap_or(cfg.line_spacing),
+        log_level: log::Level::parse(
+            &raw.log
+                .clone()
+                .or(cfg.log.clone())
+                .unwrap_or_else(|| "info".to_string()),
+        )
+        .ok_or_else(|| {
+            format!(
+                "invalid log level '{}' ({}: error, warn, info, debug)",
+                raw.log.as_deref().unwrap_or("?"),
+                log::Level::NAMES
+            )
+        })?,
         font_name: raw.font_name.clone().or(cfg.font.name.clone()),
         font_file: raw.font_file.clone().or(cfg.font.file.clone()),
         font_size: raw.font_size.unwrap_or(cfg.font.size),
@@ -330,6 +348,7 @@ fn parse(argv: &[String]) -> Result<ParseResult, String> {
                     | "--font-size"
                     | "--interval"
                     | "--page-secs"
+                    | "--log"
                     | "--page"
                     | "--text"
                     | "--outfile"
@@ -370,6 +389,7 @@ fn parse(argv: &[String]) -> Result<ParseResult, String> {
         text: None,
         outfile: None,
         line_spacing: None,
+        log: None,
         font_name: None,
         font_file: None,
         font_size: None,
@@ -428,6 +448,7 @@ fn parse(argv: &[String]) -> Result<ParseResult, String> {
             "--line-spacing" => {
                 cli.line_spacing = next("--line-spacing", &mut fail).and_then(|v| v.parse().ok())
             }
+            "--log" => cli.log = next("--log", &mut fail),
             "--font-name" => cli.font_name = next("--font-name", &mut fail),
             "--font-file" => cli.font_file = next("--font-file", &mut fail),
             "--font-size" => {
@@ -478,6 +499,8 @@ fn print_help() {
          \x20                        (default 32)\n\
          \x20 --line-spacing N     blank lines between two text lines\n\
          \x20                        (0 disables the gap, default 1)\n\
+         \x20 --log LEVEL          log level: error, warn, info (default)\n\
+         \x20                        or debug\n\
          \x20 --page NAME          page to render: a name from 'pages.yaml'\n\
          \x20                        (or built-in 'kuksa'/'system'); serve:\n\
          \x20                        pin one page, once: required\n\
@@ -536,6 +559,8 @@ fn main() {
                     std::process::exit(2);
                 }
             };
+            log::set_level(cli.log_level);
+            log_info!("kuksa-oled-display v{}", env!("CARGO_PKG_VERSION"));
             match cli.command {
                 Command::Serve => cmd_serve(&cli),
                 Command::Check => std::process::exit(cmd_check(&cli)),
@@ -855,10 +880,11 @@ fn cmd_once(cli: &Cli) {
         return;
     }
     if cli.renderer == Renderer::Console {
-        // The ASCII art goes to stdout; the source text lines go to
-        // stderr so scripts can assert on the rendered content.
+        // The ASCII art goes to stdout; the source text lines are debug
+        // logs so scripts can assert on the rendered content without
+        // polluting a redirected stdout.
         for line in &frame.lines {
-            eprintln!("{}", line.text());
+            log_debug!("{}", line.text());
         }
         println!("{}", framebuffer.to_ascii());
         return;
@@ -975,6 +1001,15 @@ mod tests {
     }
 
     /// True when parsing *and* resolving fails.
+    #[test]
+    fn log_level_flag_and_default() {
+        let cli = resolved(&["once", "--text", "x"]);
+        assert_eq!(cli.log_level, log::Level::Info);
+        let cli = resolved(&["once", "--text", "x", "--log", "debug"]);
+        assert_eq!(cli.log_level, log::Level::Debug);
+        assert!(resolved_err(&["once", "--text", "x", "--log", "verbose"]));
+    }
+
     fn resolved_err(list: &[&str]) -> bool {
         match parse(&list.iter().map(|s| s.to_string()).collect::<Vec<_>>()) {
             Ok(ParseResult::Cli(raw)) => resolve(&raw, &config::Config::default()).is_err(),
