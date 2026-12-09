@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Macro-based page templates.
+//! Page template variables: resolution of the `${...}` macros.
 //!
 //! Page content is described with `${...}` variables that are resolved
 //! at render time (see `docs/user-guide.md`):

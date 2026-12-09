@@ -14,6 +14,5 @@ pub mod i2c;
 pub mod oled;
 pub mod pages;
 pub mod render;
-pub mod template;
 
 pub use render::Framebuffer;

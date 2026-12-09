@@ -136,8 +136,7 @@ WantedBy=multi-user.target
 src/main.rs      CLI, refresh loop, page layout assembly
 src/broker.rs    Kuksa VAL v2 gRPC client (server info, metadata, subscribe)
 src/config.rs    optional kuksa-oled-display.yaml config file
-src/pages.rs     page templates (pages.yaml, built-in defaults)
-src/template.rs  ${...} macro rendering
+src/pages/       page templates (pages.yaml, built-in defaults, ${...})
 src/render.rs    frame layout, framebuffer, status icons
 src/fonts/       runtime TTF rasterization (fontdue, built-in fonts)
 src/i2c.rs       I²C device handle (/dev/i2c-<bus>)
