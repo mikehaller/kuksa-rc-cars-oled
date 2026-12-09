@@ -60,6 +60,27 @@ PWR  41 W
 The top-right icon shows a check mark while connected and a warning
 triangle when the connection is down.
 
+**syslog** — the newest system log entry (time + unit on line 1, the
+message word-wrapped below).  Select it like any other page
+(`--page syslog`) and point it at a file with `--syslog <path>` (default:
+auto-detect `/var/log/syslog` or `/var/log/messages`).  It always shows
+the *latest* entry and updates at most once per second.
+
+### Lifecycle pages
+
+Three pages are shown automatically during the program lifecycle (they
+are not selected with `--page`):
+
+- **startup** — an animated intro (logo + "Eclipse Kuksa" + software
+  name/version + status) shown until the first Databroker connection,
+  but at least two seconds.  The status line tracks the connection
+  (`Connecting...`, `Connected!`, `Error: Retry #N`).
+- **reconnect** — after the first connection, a dropped link shows how
+  long it has been down and how many attempts were made (`Reconnecting...`),
+  then a brief `Connected!` before returning to the content pages.
+- **shutdown** — a one-shot `Shutting down...` page on SIGINT/SIGTERM,
+  just before the panel is cleared.
+
 ## Options
 
 | Option | Default | Description |
@@ -77,6 +98,8 @@ triangle when the connection is down.
 | `--margin-top <n>` | `0` | Blank pixel rows above the text. |
 | `--margin-left <n>` | `0` | Blank pixel columns left of the text. |
 | `--log <level>` | `info` | Log level: `error`, `warn`, `info`, `debug`. |
+| `--nice <n>` | `10` | `serve`: lower process priority (0..=19). |
+| `--syslog <path>` | auto | Syslog file for the built-in `syslog` page. |
 
 Built-in fonts: `spleen-5x8` (default), `dejavu-sans`, `tom-thumb`,
 `tom-thumb-monospace` and `x11-5x7` — all compiled into the binary, so
@@ -118,6 +141,8 @@ margin_top: 0                   # blank pixel rows above the text
 margin_left: 0                  # blank pixel columns left of text
 # log: debug                    # error, warn, info (default) or debug
 # renderer: gif                 # frame output: oled, console or gif
+# nice: 10                      # serve process priority (0..=19)
+# syslog: /var/log/syslog       # syslog file for the 'syslog' page
 serve:
   interval: 1.0
   page_secs: 5.0

@@ -19,7 +19,7 @@ use std::collections::{HashMap, HashSet};
 use std::error::Error;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use tonic::transport::Channel;
 use tonic::Request;
@@ -60,6 +60,15 @@ struct Inner {
     /// every catalog signal is subscribed; otherwise only the watched
     /// paths are (much less traffic for a display client).
     rate_counting: AtomicBool,
+    /// Failed connection attempts since the last successful connect
+    /// (startup status line and reconnect page).
+    retries: AtomicU64,
+    /// Unix seconds of the most recent disconnect (0 = connected or
+    /// never connected); drives the reconnect page's "down for" timer.
+    disconnect_unix: AtomicU64,
+    /// Whether a connection was ever established (the reconnect page
+    /// only appears after the first successful connect).
+    ever_connected: AtomicBool,
     /// Latest value of every watched signal (display strings).  Only
     /// the few watched signals live here, so snapshots copy a small map
     /// (the large catalog/units maps are shared via `Arc` instead).
@@ -73,6 +82,14 @@ struct Inner {
     units: Mutex<Arc<HashMap<String, String>>>,
 }
 
+/// Unix seconds right now (0 on clock errors).
+fn unix_now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
 /// Immutable snapshot of the broker state for one rendered frame.
 pub struct State {
     pub server_name: Option<String>,
@@ -81,6 +98,12 @@ pub struct State {
     pub actors: usize,
     pub connected: bool,
     pub updates: u64,
+    /// Failed connection attempts since the last successful connect.
+    pub retries: u64,
+    /// Unix seconds of the most recent disconnect (0 = connected).
+    pub disconnect_unix: u64,
+    /// Whether a connection was ever established.
+    pub ever_connected: bool,
     /// Latest watched-signal values (see [`State::value`]).
     pub values: HashMap<String, String>,
     /// All paths of the metadata catalog.  Shared with the broker state
@@ -107,6 +130,9 @@ impl BrokerState {
                 connected: AtomicBool::new(false),
                 updates: AtomicU64::new(0),
                 rate_counting: AtomicBool::new(false),
+                retries: AtomicU64::new(0),
+                disconnect_unix: AtomicU64::new(0),
+                ever_connected: AtomicBool::new(false),
                 values: Mutex::new(HashMap::new()),
                 watch: Mutex::new(HashSet::new()),
                 catalog: Mutex::new(Arc::new(HashSet::new())),
@@ -142,6 +168,27 @@ impl BrokerState {
     /// Whether the update rate is being counted (see [`Self::set_rate_counting`]).
     pub fn rate_counting(&self) -> bool {
         self.inner.rate_counting.load(Ordering::Relaxed)
+    }
+
+    /// One more failed connection attempt (startup/reconnect status).
+    pub fn add_retry(&self) {
+        self.inner.retries.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// A connection was established: reset the retry counter and the
+    /// disconnect timestamp, remember that we have been connected.
+    pub fn note_connect(&self) {
+        self.inner.ever_connected.store(true, Ordering::Relaxed);
+        self.inner.retries.store(0, Ordering::Relaxed);
+        self.inner.disconnect_unix.store(0, Ordering::Relaxed);
+    }
+
+    /// The connection dropped: stamp the disconnect time (the reconnect
+    /// page measures "down for" from it).
+    pub fn note_disconnect(&self) {
+        self.inner
+            .disconnect_unix
+            .store(unix_now(), Ordering::Relaxed);
     }
 
     pub fn record_value(&self, path: &str, value: String) {
@@ -187,6 +234,9 @@ impl BrokerState {
             actors: self.inner.actors.load(Ordering::Relaxed),
             connected: self.inner.connected.load(Ordering::Relaxed),
             updates: self.inner.updates.load(Ordering::Relaxed),
+            retries: self.inner.retries.load(Ordering::Relaxed),
+            disconnect_unix: self.inner.disconnect_unix.load(Ordering::Relaxed),
+            ever_connected: self.inner.ever_connected.load(Ordering::Relaxed),
             values: self.inner.values.lock().unwrap().clone(),
             catalog: self.inner.catalog.lock().unwrap().clone(),
             units: self.inner.units.lock().unwrap().clone(),
@@ -229,6 +279,7 @@ pub fn spawn(state: BrokerState, endpoint: String, token: Option<String>) {
 async fn client_loop(state: BrokerState, endpoint: String, token: Option<String>) {
     loop {
         if let Err(e) = run_once(&state, &endpoint, token.as_deref()).await {
+            state.add_retry();
             eprintln!("kuksa-broker: {} — reconnecting in {}s", e, RETRY.as_secs());
         }
         tokio::time::sleep(RETRY).await;
@@ -257,6 +308,7 @@ async fn run_once(state: &BrokerState, endpoint: &str, token: Option<&str>) -> R
     state.set_catalog(&paths);
     state.set_units(&units);
     state.set_connected(true);
+    state.note_connect();
 
     if paths.is_empty() {
         return Err("no signals in metadata catalog".into());
@@ -280,6 +332,7 @@ async fn run_once(state: &BrokerState, endpoint: &str, token: Option<&str>) -> R
             tokio::time::sleep(REFRESH).await;
             if let Err(e) = fetch_server_info(&mut client, token).await {
                 state.set_connected(false);
+                state.note_disconnect();
                 return Err(e);
             }
         }
@@ -317,10 +370,12 @@ async fn run_once(state: &BrokerState, endpoint: &str, token: Option<&str>) -> R
                     }
                     Ok(None) => {
                         state.set_connected(false);
+                        state.note_disconnect();
                         return Err("subscription closed by broker".into());
                     }
                     Err(e) => {
                         state.set_connected(false);
+                        state.note_disconnect();
                         return Err(Box::new(e) as BoxErr);
                     }
                 }

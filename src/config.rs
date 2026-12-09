@@ -26,6 +26,7 @@ impl Default for Config {
             margin_left: 0,
             log: None,
             nice: default_nice(),
+            syslog: None,
         }
     }
 }
@@ -67,6 +68,9 @@ pub struct Config {
     /// the inherited priority).
     #[serde(default = "default_nice")]
     pub nice: i64,
+    /// Syslog file for the built-in "syslog" page (None: auto-detect
+    /// /var/log/syslog or /var/log/messages).
+    pub syslog: Option<String>,
 }
 
 fn default_nice() -> i64 {
@@ -200,6 +204,14 @@ mod tests {
         assert_eq!(c.nice, 3);
         let c: Config = serde_yaml_ng::from_str("\n").unwrap();
         assert_eq!(c.nice, 10);
+    }
+
+    #[test]
+    fn syslog_config_and_default() {
+        let c: Config = serde_yaml_ng::from_str("syslog: /var/log/custom.log\n").unwrap();
+        assert_eq!(c.syslog.as_deref(), Some("/var/log/custom.log"));
+        let c: Config = serde_yaml_ng::from_str("\n").unwrap();
+        assert_eq!(c.syslog, None, "absent syslog falls back to auto-detect");
     }
 
     #[test]

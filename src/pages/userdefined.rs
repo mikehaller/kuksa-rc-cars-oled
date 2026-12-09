@@ -83,9 +83,10 @@ impl PageSet {
         &self.names
     }
 
-    /// True when `name` is a configured page.
+    /// True when `name` is a configured page (or the reserved built-in
+    /// "syslog" page, which needs no template).
     pub fn has(&self, name: &str) -> bool {
-        self.templates.contains_key(name)
+        name == crate::syslog::PAGE_NAME || self.templates.contains_key(name)
     }
 
     /// True when any page template references the `${rate}` builtin

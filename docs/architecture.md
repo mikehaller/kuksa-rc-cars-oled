@@ -49,6 +49,13 @@ rate is shown), no subscription is made at all; the client just keeps
 the connection state fresh. On connection errors the client reconnects
 every second.
 
+Besides the live values the state also tracks the connection
+*lifecycle* for the startup/reconnect pages: a retry counter (failed
+attempts since the last successful connect, reset on connect), the
+timestamp of the most recent disconnect, and a flag recording whether a
+connection was ever established (`note_connect`/`note_disconnect`/
+`add_retry`).
+
 ## main.rs — render loop
 
 Reads snapshots of `BrokerState`, assembles the display lines for
@@ -57,6 +64,34 @@ the active page (rotation every `--page-secs`, or a pinned page via
 (`--oled-width`/`--oled-height`, default 128x32) drives the row count.
 Signal handling (SIGINT/SIGTERM) sets a stop flag; the panel is
 cleared on exit.
+
+The loop runs a small lifecycle state machine on top of the rotation:
+
+- **Startup** — an animated intro page (logo + ecosystem name +
+  software name/version + a status line) until the first connection,
+  but at least `STARTUP_MIN` (2 s).  The status line tracks the broker
+  state (`Connecting...`, `Connected!`, `Error: Retry #N`).  Ticks at
+  50 Hz.
+- **Content** — the regular page rotation.
+- **Reconnect** — after the first successful connect, a dropped
+  connection shows the reconnect page (how long the link has been down,
+  how many attempts, `Reconnecting...`) at 50 Hz.
+- **Flash** — once the link is back, a brief `Connected!` for one
+  second before returning to content.
+
+On SIGINT/SIGTERM the loop shows a one-shot **shutdown** page
+(`Shutting down...`) and then clears the panel.
+
+## syslog.rs — built-in syslog page
+
+A background thread tails a syslog file (auto-detected
+`/var/log/syslog` or `/var/log/messages`, or an explicit path via
+`--syslog` / the `syslog` config key).  It always keeps only the
+*newest* entry — skipped messages are dropped, never replayed — and
+commits state at most once per second, so the page update rate is
+coupled to new log events without busy rendering.  The page shows the
+time and unit's short name on line 1 and the message word-wrapped (and
+truncated) on the remaining lines.
 
 Debug paths: the `dump` command writes a single frame as PPM or PNG
 (by file extension), `once --renderer console` prints ASCII art,
@@ -118,6 +153,25 @@ bundled `assets/*.ttf` files into `&'static [u8]` arrays plus a
 without any font file on the target.  The Kuksa VAL v2 gRPC types come
 from the official `kuksa-rust-sdk` crate, which compiles the upstream
 protos during its own build step (requires `protoc` there).
+
+## Performance and efficiency
+
+The client is built to run as a low-priority helper on embedded
+systems:
+
+- The render loop sleeps between frames; there is no busy waiting.
+- `serve` lowers its own process priority at startup (`--nice N` /
+  config key `nice`, default 10, applied via `setpriority`) so the
+  display loop yields CPU to other workloads.
+- Broker-state snapshots share the large metadata catalog and unit
+  maps via `Arc` instead of copying them per frame; only the small
+  map of watched signal values is copied.
+- The release profile is size-optimised (`opt-level = "s"`, LTO,
+  stripped); the gRPC stack runs plain TCP without TLS.
+
+`tests/perftest.sh` measures the real process (CPU usage, peak RSS,
+nice value) while it idles against an unreachable broker; see
+`docs/perftest.md`.
 
 ## Code quality
 

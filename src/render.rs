@@ -256,6 +256,15 @@ pub fn to_gif(frames: &[Framebuffer], delay_cs: u16) -> Result<Vec<u8>, String> 
     Ok(out)
 }
 
+/// Number of text rows that fit on the panel: the line pitch follows
+/// the font (ASCII ink height + line spacing), the first ink row starts
+/// at pixel row `margin_top`.
+pub fn text_rows(display: &Display, font: &Font) -> usize {
+    let pitch = font.text_height() as i32 + display.line_spacing as i32;
+    let top = display.margin_top as i32;
+    ((display.height as i32 - top + display.line_spacing as i32) / pitch).max(1) as usize
+}
+
 /// Truncate `text` from the end (adding "..") so it fits `max_w` pixels.
 pub fn truncate(text: &str, max_w: i32, font: &Font) -> String {
     if fonts::text_width(text, font) <= max_w {
@@ -318,7 +327,7 @@ pub fn render(frame: &Frame, display: &Display, font: &Font) -> Framebuffer {
     let pitch = font.text_height() as i32 + display.line_spacing as i32;
     let top = display.margin_top as i32;
     let left = TEXT_X + display.margin_left as i32;
-    let rows = ((display.height as i32 - top + display.line_spacing as i32) / pitch).max(1);
+    let rows = text_rows(display, font) as i32;
     // Warn about content the panel cannot show: lines beyond the panel
     // height are skipped and wider lines are clipped at the edge, so
     // say so instead of failing silently.

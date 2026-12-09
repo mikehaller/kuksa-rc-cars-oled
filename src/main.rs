@@ -35,6 +35,7 @@ use kuksa_oled_display::i2c::I2cBus;
 use kuksa_oled_display::oled::Ssd1306;
 use kuksa_oled_display::pages::{self, PageSet};
 use kuksa_oled_display::render::{self, render, Display, Framebuffer};
+use kuksa_oled_display::syslog;
 use kuksa_oled_display::{log, log_debug, log_error, log_info, log_warn};
 
 static STOP: AtomicBool = AtomicBool::new(false);
@@ -156,6 +157,8 @@ struct RawCli {
     /// Process niceness for the serve loop (lower priority on shared
     /// or embedded systems; 0 keeps the inherited priority).
     nice: Option<i64>,
+    /// Syslog file for the built-in "syslog" page (auto-detected).
+    syslog: Option<String>,
 }
 
 /// Resolved settings: CLI flags override the config file, the config
@@ -198,6 +201,8 @@ struct Cli {
     log_level: log::Level,
     /// Process niceness for the serve loop (default 10).
     nice: i64,
+    /// Syslog file for the built-in "syslog" page (None: auto-detect).
+    syslog: Option<String>,
 }
 
 /// Merge raw CLI flags over the config file and validate the result.
@@ -257,6 +262,7 @@ fn resolve(raw: &RawCli, cfg: &config::Config) -> Result<Cli, String> {
                 .ok_or_else(|| format!("renderer '{}' is not 'oled', 'console' or 'gif'", name))?,
         },
         nice: raw.nice.unwrap_or(cfg.nice),
+        syslog: raw.syslog.clone().or(cfg.syslog.clone()),
     };
     // Nice values: 0..=19 — only lowering the priority is supported
     // (raising it needs extra privileges and is no embedded-friendly
@@ -396,6 +402,7 @@ fn parse(argv: &[String]) -> Result<ParseResult, String> {
                     | "--outfile"
                     | "--renderer"
                     | "--nice"
+                    | "--syslog"
             ) {
                 i += 1;
             } else if !matches!(arg, "-h" | "--help" | "-V" | "--version") {
@@ -440,6 +447,7 @@ fn parse(argv: &[String]) -> Result<ParseResult, String> {
         font_size: None,
         renderer: None,
         nice: None,
+        syslog: None,
     };
     i = 0;
     while i < argv.len() {
@@ -519,6 +527,7 @@ fn parse(argv: &[String]) -> Result<ParseResult, String> {
             }
             "--renderer" => cli.renderer = next("--renderer", &mut fail),
             "--nice" => cli.nice = next("--nice", &mut fail).and_then(|v| v.parse().ok()),
+            "--syslog" => cli.syslog = next("--syslog", &mut fail),
             other if !other.starts_with('-') => {} // the command itself
             other => fail = Some(format!("unknown argument '{}'", other)),
         }
@@ -588,6 +597,9 @@ fn print_help() {
          \x20 --nice N             (serve) lower the process priority (0..=19,\n\
          \x20                        default 10) so the display loop runs as\n\
          \x20                        low-priority on embedded systems\n\
+         \x20 --syslog FILE        syslog file for the built-in 'syslog'\n\
+         \x20                        page (default: auto-detect\n\
+         \x20                        /var/log/syslog or /var/log/messages)\n\
          \x20 --version            print version and exit\n\
          \x20 -h, --help           this text\n\
          \n\
@@ -830,6 +842,8 @@ fn cmd_serve(cli: &Cli) {
     let pages = load_pages();
     check_page(&pages, cli.page.as_ref());
     let state = spawn_broker(cli, &pages);
+    let syslog_state = syslog::State::new();
+    syslog::spawn(syslog_state.clone(), cli.syslog.clone());
     let font = load_font(cli);
     let d = display(cli);
     let ctx = RenderCtx {
@@ -839,6 +853,8 @@ fn cmd_serve(cli: &Cli) {
         page_secs: cli.page_secs,
         pinned: cli.page.clone(),
         pages: &pages,
+        syslog: &syslog_state,
+        startup_min: STARTUP_MIN,
     };
     match cli.renderer {
         Renderer::Console => render_loop(&state, &ConsolePanel, &ctx, &STOP),
@@ -879,6 +895,10 @@ fn cmd_check(cli: &Cli) -> i32 {
     println!("  font:        {} ({:.1}px)", font_desc, cli.font_size);
     println!("  interval:    {:.1}s", cli.interval);
     println!("  page secs:   {:.1}", cli.page_secs);
+    println!(
+        "  syslog:      {}",
+        cli.syslog.as_deref().unwrap_or("(auto-detect)")
+    );
 
     print!("hardware:    ");
     let d = display(cli);
@@ -922,18 +942,31 @@ fn cmd_dump(cli: &Cli) {
     let path = cli.outfile.clone().expect("validated by parse");
     let pages = load_pages();
     check_page(&pages, cli.page.as_ref());
-    let state = spawn_broker(cli, &pages);
-    let (snapshot, rate) = broker_snapshot(&state);
     let page = cli
         .page
         .clone()
         .unwrap_or_else(|| pages.names().first().cloned().expect("page configured"));
     let font = load_font(cli);
-    let frame = render(
-        &pages::frame(&page, &snapshot, rate, true, &pages),
-        &display(cli),
-        &font,
-    );
+    let frame = if page == syslog::PAGE_NAME {
+        // No databroker needed: give the log tailer a moment to read
+        // the newest line, then render the page.
+        let syslog_state = syslog::State::new();
+        syslog::spawn(syslog_state.clone(), cli.syslog.clone());
+        std::thread::sleep(Duration::from_millis(300));
+        render(
+            &syslog::frame(&syslog_state, &display(cli), &font),
+            &display(cli),
+            &font,
+        )
+    } else {
+        let state = spawn_broker(cli, &pages);
+        let (snapshot, rate) = broker_snapshot(&state);
+        render(
+            &pages::frame(&page, &snapshot, rate, true, &pages),
+            &display(cli),
+            &font,
+        )
+    };
     // Format follows the file extension: .png writes PNG, anything else
     // the raw PPM format.
     let is_png = Path::new(&path)
@@ -976,9 +1009,18 @@ fn cmd_once(cli: &Cli) {
             let pages = load_pages();
             let page = cli.page.clone().expect("validated by resolve");
             check_page(&pages, Some(&page));
-            let state = spawn_broker(cli, &pages);
-            let (snapshot, rate) = broker_snapshot(&state);
-            pages::frame(&page, &snapshot, rate, true, &pages)
+            if page == syslog::PAGE_NAME {
+                // No databroker needed: give the log tailer a moment to
+                // read the newest line.
+                let syslog_state = syslog::State::new();
+                syslog::spawn(syslog_state.clone(), cli.syslog.clone());
+                std::thread::sleep(Duration::from_millis(300));
+                syslog::frame(&syslog_state, &display(cli), &font)
+            } else {
+                let state = spawn_broker(cli, &pages);
+                let (snapshot, rate) = broker_snapshot(&state);
+                pages::frame(&page, &snapshot, rate, true, &pages)
+            }
         }
     };
     let framebuffer = render(&frame, &display(cli), &font);
@@ -1037,6 +1079,30 @@ impl Panel for Ssd1306<I2cBus> {
     }
 }
 
+/// Tick rate of the animated phases (startup, reconnect, the "Connected!"
+/// flash) — 50 Hz, the smoothest rate the small panel can show usefully.
+const FAST_TICK: Duration = Duration::from_millis(20);
+
+/// Shortest time the startup page is shown, even when the broker is
+/// already reachable (the animation needs a moment to be seen).
+const STARTUP_MIN: Duration = Duration::from_secs(2);
+
+/// "Connected!" flash after a successful reconnect.
+const FLASH_SECS: Duration = Duration::from_secs(1);
+
+/// Which phase of the lifecycle the render loop is in.
+#[derive(PartialEq)]
+enum Phase {
+    /// Intro page until first data — at least `STARTUP_MIN`.
+    Startup,
+    /// Regular page rotation (content pages).
+    Content,
+    /// Connection lost after the first successful connect.
+    Reconnect,
+    /// Brief "Connected!" flash after a reconnect.
+    Flash,
+}
+
 /// Static render configuration for the loop.
 struct RenderCtx<'a> {
     display: &'a Display,
@@ -1048,12 +1114,18 @@ struct RenderCtx<'a> {
     pinned: Option<String>,
     /// Page configuration (names, templates, parameters).
     pages: &'a PageSet,
+    /// Newest syslog entry for the built-in "syslog" page.
+    syslog: &'a syslog::State,
+    /// Shortest startup page duration (0 in tests).
+    startup_min: Duration,
 }
 
-/// Render loop: rotates pages, writes frames until `stop` is set, and
-/// clears the panel on the way out.
+/// Render loop: lifecycle phases (startup, content, reconnect, the
+/// "Connected!" flash), page rotation, writes frames until `stop` is
+/// set, shows a brief shutdown page, then clears the panel.
 fn render_loop<P: Panel>(state: &BrokerState, panel: &P, ctx: &RenderCtx, stop: &AtomicBool) {
-    // Updates seen since the previous frame — the per-second rate.
+    // Updates seen since the previous content frame — the per-second
+    // rate shown by `${rate}`.
     let mut last_updates = 0u64;
     let mut frame_no = 0u64;
     let names = ctx.pages.names();
@@ -1063,37 +1135,133 @@ fn render_loop<P: Panel>(state: &BrokerState, panel: &P, ctx: &RenderCtx, stop: 
         .and_then(|p| names.iter().position(|n| n == p))
         .unwrap_or(0);
     let mut page_start = Instant::now();
+    let start = Instant::now();
+    let mut phase = Phase::Startup;
+    // Outage stats of the current disconnect, captured while the
+    // reconnect page is shown; the flash uses the last values.
+    let mut lost_since: Option<Instant> = None;
+    let mut lost_capture: Option<(u64, u64)> = None;
+    let mut flash_until = Instant::now();
 
     while !stop.load(Ordering::Relaxed) {
-        // Page rotation (unless pinned via --page or disabled).
-        if ctx.pinned.is_none()
-            && ctx.page_secs > 0.0
-            && page_start.elapsed().as_secs_f64() >= ctx.page_secs
-        {
-            page_idx = (page_idx + 1) % names.len();
-            page_start = Instant::now();
-        }
+        let now = Instant::now();
         let snapshot = state.snapshot();
-        let rate = snapshot.updates.wrapping_sub(last_updates);
-        last_updates = snapshot.updates;
-        // The status icon blinks every other frame.
-        let blink = frame_no.is_multiple_of(2);
-        let frame = render(
-            &pages::frame(&names[page_idx], &snapshot, rate, blink, ctx.pages),
-            ctx.display,
-            ctx.font,
-        );
+
+        // --- lifecycle phase machine -------------------------------
+        match phase {
+            Phase::Startup => {
+                if snapshot.connected && start.elapsed() >= ctx.startup_min {
+                    phase = Phase::Content;
+                    page_start = now;
+                }
+            }
+            Phase::Content => {
+                if snapshot.ever_connected && !snapshot.connected {
+                    lost_since = Some(now);
+                    lost_capture = None;
+                    phase = Phase::Reconnect;
+                } else if ctx.pinned.is_none()
+                    && ctx.page_secs > 0.0
+                    && page_start.elapsed().as_secs_f64() >= ctx.page_secs
+                {
+                    page_idx = (page_idx + 1) % names.len();
+                    page_start = now;
+                }
+            }
+            Phase::Reconnect => {
+                // Remember the outage while it lasts (the broker resets
+                // the counters on reconnect, so capture them here).
+                if let Some(since) = lost_since {
+                    lost_capture = Some((since.elapsed().as_secs(), snapshot.retries));
+                }
+                if snapshot.connected {
+                    flash_until = now + FLASH_SECS;
+                    phase = Phase::Flash;
+                }
+            }
+            Phase::Flash => {
+                if now >= flash_until {
+                    phase = Phase::Content;
+                    page_start = now;
+                }
+            }
+        }
+
+        // --- build + write the frame -------------------------------
+        let frame = match phase {
+            Phase::Startup => {
+                let rows = render::text_rows(ctx.display, ctx.font);
+                let status = if snapshot.connected {
+                    "Connected!".to_string()
+                } else if snapshot.retries == 0 {
+                    "Connecting...".to_string()
+                } else {
+                    format!("Error: Retry #{}", snapshot.retries)
+                };
+                // ~5 Hz logo animation within the 50 Hz tick.
+                let phase_idx = (frame_no / 10) as usize;
+                render(
+                    &pages::startup_frame(&status, phase_idx, rows),
+                    ctx.display,
+                    ctx.font,
+                )
+            }
+            Phase::Reconnect | Phase::Flash => {
+                let (lost, retries) = lost_capture.unwrap_or((0, snapshot.retries));
+                render(
+                    &pages::reconnect_frame(lost, retries, phase == Phase::Flash),
+                    ctx.display,
+                    ctx.font,
+                )
+            }
+            Phase::Content => {
+                let name = &names[page_idx];
+                if name == syslog::PAGE_NAME {
+                    render(
+                        &syslog::frame(ctx.syslog, ctx.display, ctx.font),
+                        ctx.display,
+                        ctx.font,
+                    )
+                } else {
+                    let rate = snapshot.updates.wrapping_sub(last_updates);
+                    last_updates = snapshot.updates;
+                    // The status icon blinks every other frame.
+                    let blink = frame_no.is_multiple_of(2);
+                    render(
+                        &pages::frame(name, &snapshot, rate, blink, ctx.pages),
+                        ctx.display,
+                        ctx.font,
+                    )
+                }
+            }
+        };
         frame_no += 1;
         if let Err(e) = panel.write_frame(&frame) {
             eprintln!("OLED write failed: {}", e);
         }
+
+        // Animated phases tick fast, content pages follow the interval.
+        let tick = match phase {
+            Phase::Startup | Phase::Reconnect | Phase::Flash => FAST_TICK,
+            Phase::Content => ctx.interval,
+        };
         // Sleep in small slices so SIGINT stays responsive.
-        let slice = ctx.interval.min(Duration::from_millis(50));
+        let slice = tick.min(Duration::from_millis(50));
         let mut waited = Duration::ZERO;
-        while waited < ctx.interval && !stop.load(Ordering::Relaxed) {
+        while waited < tick && !stop.load(Ordering::Relaxed) {
             std::thread::sleep(slice);
             waited += slice;
         }
+    }
+
+    // Shutdown page: a brief "Shutting down..." status before the
+    // normal handler clears the panel (bounded, so shutdown stays fast).
+    let rows = render::text_rows(ctx.display, ctx.font);
+    let frame = render(&pages::shutdown_frame(rows), ctx.display, ctx.font);
+    let _ = panel.write_frame(&frame);
+    let deadline = Instant::now() + Duration::from_millis(500);
+    while Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(20));
     }
 
     // Clear the panel on the way out (best effort).
@@ -1239,6 +1407,8 @@ mod tests {
             "0",
             "--page",
             "system",
+            "--syslog",
+            "/var/log/custom.log",
         ]);
         assert_eq!(a.bus, 3);
         assert_eq!(a.oled_addr, 0x3d);
@@ -1247,6 +1417,7 @@ mod tests {
         assert_eq!(a.token.as_deref(), Some("jwt.txt"));
         assert_eq!(a.page_secs, 0.0);
         assert_eq!(a.page.as_deref(), Some("system"));
+        assert_eq!(a.syslog.as_deref(), Some("/var/log/custom.log"));
     }
 
     #[test]
@@ -1507,7 +1678,9 @@ mod tests {
         )
     }
 
-    /// Run the loop for ~60 ms, then stop it via the flag.
+    /// Run the loop for ~200 ms, then stop it via the flag.  Returns the
+    /// content frames only — the trailing one-shot shutdown page is
+    /// dropped (it has its own test).
     fn run_for(
         panel: MockPanel,
         page_secs: f64,
@@ -1522,6 +1695,7 @@ mod tests {
         });
         let display = Display::default();
         let pages = PageSet::load().expect("built-in defaults load");
+        let syslog_state = syslog::State::new();
         let ctx = RenderCtx {
             display: &display,
             font: test_font(),
@@ -1529,9 +1703,33 @@ mod tests {
             page_secs,
             pinned,
             pages: &pages,
+            syslog: &syslog_state,
+            startup_min: Duration::ZERO,
         };
-        render_loop(&broker_state(), &panel, &ctx, &stop);
-        std::mem::take(&mut *panel.frames.lock().unwrap())
+        let broker = broker_state();
+        render_loop(&broker, &panel, &ctx, &stop);
+        let mut frames = std::mem::take(&mut *panel.frames.lock().unwrap());
+        frames.pop(); // the one-shot shutdown page
+        frames
+    }
+
+    /// Build a `RenderCtx` for lifecycle tests (no content rotation).
+    fn lifecycle_ctx<'a>(
+        display: &'a Display,
+        pages: &'a PageSet,
+        syslog: &'a syslog::State,
+        interval: Duration,
+    ) -> RenderCtx<'a> {
+        RenderCtx {
+            display,
+            font: test_font(),
+            interval,
+            page_secs: 0.0,
+            pinned: None,
+            pages,
+            syslog,
+            startup_min: Duration::ZERO,
+        }
     }
 
     #[test]
@@ -1582,5 +1780,64 @@ mod tests {
         for (i, f) in frames.iter().enumerate() {
             assert_eq!(f, &expected(&state, "system", i as u64), "frame {}", i);
         }
+    }
+
+    /// The loop writes a one-shot "Shutting down..." page after the stop
+    /// flag, then clears the panel.
+    #[test]
+    fn render_loop_shows_shutdown_frame_and_clears() {
+        let panel = MockPanel::default();
+        let stop = std::sync::Arc::new(AtomicBool::new(false));
+        let s = std::sync::Arc::clone(&stop);
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(100));
+            s.store(true, Ordering::Relaxed);
+        });
+        let display = Display::default();
+        let pages = PageSet::load().expect("built-in defaults load");
+        let syslog_state = syslog::State::new();
+        let ctx = lifecycle_ctx(&display, &pages, &syslog_state, Duration::ZERO);
+        render_loop(&broker_state(), &panel, &ctx, &stop);
+        assert!(
+            panel.cleared.load(Ordering::Relaxed),
+            "panel must be cleared on shutdown"
+        );
+        let frames = panel.frames.lock().unwrap();
+        let last = frames.last().expect("a frame was written");
+        let want = render(
+            &pages::shutdown_frame(render::text_rows(&display, test_font())),
+            &display,
+            test_font(),
+        );
+        assert_eq!(last, &want, "last frame must be the shutdown page");
+    }
+
+    /// The broker state exposes the connection-lifecycle counters used
+    /// by the startup/reconnect pages.
+    #[test]
+    fn broker_lifecycle_counters() {
+        let bs = BrokerState::new();
+        let snap = bs.snapshot();
+        assert_eq!(
+            (snap.retries, snap.ever_connected, snap.disconnect_unix),
+            (0, false, 0)
+        );
+
+        bs.add_retry();
+        bs.add_retry();
+        assert_eq!(bs.snapshot().retries, 2);
+
+        bs.note_connect();
+        let snap = bs.snapshot();
+        assert!(snap.ever_connected);
+        assert_eq!(snap.retries, 0, "retries reset on connect");
+
+        bs.note_disconnect();
+        assert!(bs.snapshot().disconnect_unix > 0, "disconnect stamped");
+
+        bs.note_connect();
+        let snap = bs.snapshot();
+        assert_eq!(snap.retries, 0);
+        assert_eq!(snap.disconnect_unix, 0, "disconnect cleared on connect");
     }
 }
