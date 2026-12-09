@@ -3,7 +3,7 @@
 //! Kuksa Databroker, written in Rust.
 //!
 //! Components: I2C access, SSD1306 driver (size-configurable, see
-//! `oled-ssd1306.rs`), runtime TTF rasterization (`font.rs`),
+//! `oled/`), runtime TTF rasterization (`fonts/`),
 //! framebuffer/text renderer, `${...}` page templates (`template.rs`,
 //! `pages.rs`) and the Kuksa VAL v2 gRPC client (see `broker.rs`).
 
@@ -11,8 +11,7 @@ pub mod broker;
 pub mod config;
 pub mod fonts;
 pub mod i2c;
-#[path = "oled-ssd1306.rs"]
-pub mod oled_ssd1306;
+pub mod oled;
 pub mod pages;
 pub mod render;
 pub mod template;

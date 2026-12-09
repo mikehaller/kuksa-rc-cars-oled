@@ -72,7 +72,7 @@ impl Default for OledConfig {
     fn default() -> Self {
         Self {
             bus: 1,
-            addr: crate::oled_ssd1306::DEFAULT_OLED_ADDR,
+            addr: crate::oled::DEFAULT_OLED_ADDR,
             width: crate::render::Display::default().width,
             height: crate::render::Display::default().height,
         }

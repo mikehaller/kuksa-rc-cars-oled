@@ -32,7 +32,7 @@ use kuksa_oled_display::broker::{self, BrokerState};
 use kuksa_oled_display::config;
 use kuksa_oled_display::fonts::{self, Font};
 use kuksa_oled_display::i2c::I2cBus;
-use kuksa_oled_display::oled_ssd1306::Ssd1306;
+use kuksa_oled_display::oled::Ssd1306;
 use kuksa_oled_display::pages::{self, PageSet};
 use kuksa_oled_display::render::{self, render, Display, Framebuffer};
 
@@ -1009,10 +1009,7 @@ mod tests {
         assert_eq!(raw.bus, None);
         let a = resolved(&["serve"]);
         assert_eq!(a.bus, 1);
-        assert_eq!(
-            a.oled_addr,
-            kuksa_oled_display::oled_ssd1306::DEFAULT_OLED_ADDR
-        );
+        assert_eq!(a.oled_addr, kuksa_oled_display::oled::DEFAULT_OLED_ADDR);
         assert_eq!(a.interval, 1.0);
         assert_eq!(a.broker, kuksa_oled_display::pages::DEFAULT_BROKER);
         assert_eq!(a.page_secs, 5.0);

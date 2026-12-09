@@ -18,11 +18,11 @@ loosely coupled parts:
                                             │ Frame
                                     ┌───────▼──────────┐
                                     │ render.rs        │
-                                    │ font.rs          │
+                                    │ fonts/           │
                                     └───────┬──────────┘
                                             │ framebuffer (1-bpp)
                                     ┌───────▼──────────┐
-                                    │ oled-ssd1306.rs  │
+                                    │ oled/            │
                                     │ i2c.rs — driver │
                                     └──────────────────┘
 ```
@@ -61,7 +61,7 @@ collects them in memory and `render::to_gif` encodes a two-colour
 palette GIF), and `signals` lists the catalog paths — all work without
 I²C hardware.
 
-## render.rs + font.rs — framebuffer and text
+## render.rs + fonts/ — framebuffer and text
 
 The framebuffer is a 1-bpp byte buffer in SSD1306 page-major layout
 (page byte = 8 vertical pixels, LSB = top row of the page) whose size
@@ -91,14 +91,15 @@ Line types:
 An optional status icon (check mark / warning triangle) is drawn in the
 top-right corner.
 
-## oled-ssd1306.rs + i2c.rs — hardware
+## oled/ + i2c.rs — hardware
 
 `i2c.rs` wraps a Linux `i2c-dev` file descriptor (open, address select,
 raw write, combined write-then-read via `I2C_RDWR`).
 
-`oled-ssd1306.rs` implements the SSD1306 driver (charge pump on, page
-addressing, segment remap, contrast) and writes full frames page by
-page.  The panel geometry (width/height) and the I2C address are
+`oled/oled.rs` holds the generic interface — the `Bus` trait and the
+`Oled` panel trait.  `oled/ssd1306.rs` implements the SSD1306 driver
+(charge pump on, page addressing, segment remap, contrast) and writes
+full frames page by page.  The panel geometry (width/height) and the I2C address are
 configurable, so other SSD1306 panels (e.g. 128x64) work as well;
 other controller chips can be added as sibling drivers.
 

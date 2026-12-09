@@ -139,9 +139,9 @@ src/config.rs    optional kuksa-oled-display.yaml config file
 src/pages.rs     page templates (pages.yaml, built-in defaults)
 src/template.rs  ${...} macro rendering
 src/render.rs    frame layout, framebuffer, status icons
-src/font.rs      runtime TTF rasterization (fontdue)
+src/fonts/       runtime TTF rasterization (fontdue, built-in fonts)
 src/i2c.rs       I²C device handle (/dev/i2c-<bus>)
-src/oled-ssd1306.rs  SSD1306 driver (init sequence, page addressing)
+src/oled/        OLED drivers (generic interface + SSD1306)
 assets/          bundled fonts (see assets/*.NOTICE)
 ```
 

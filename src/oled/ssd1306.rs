@@ -2,37 +2,18 @@
 //! SSD1306 (I2C) driver — framebuffer in page-addressing mode.
 //!
 //! Pixel (x, y) lives in page `y / 8`, bit `y % 8` — the classic SSD1306
-//! GDRAM layout used by Adafruit_SSD1306.
+//! GDRAM layout used by Adafruit_SSD1306.  The bus abstraction and the
+//! panel interface live in [`crate::oled::oled`]; additional controller
+//! chips can be added as sibling drivers next to this file.
 //!
-//! The panel geometry (width, height) and the I2C address are configurable,
-//! so other SSD1306-based panels (128x32, 128x64, ...) work with the same
-//! driver.  Additional controller chips can be added as sibling drivers
-//! behind the same [`crate::render::Framebuffer`] interface.
+//! The panel geometry (width, height) and the I2C address are
+//! configurable, so other SSD1306-based panels (128x32, 128x64, ...)
+//! work with the same driver.
 
 use std::io;
 
 use crate::i2c::I2cBus;
-
-/// Common I2C address of small SSD1306 panels.
-pub const DEFAULT_OLED_ADDR: u16 = 0x3C;
-
-/// I2C operations the driver needs — abstracted so the protocol logic
-/// can be tested without hardware (see the `tests` module below).
-pub trait Bus {
-    /// Select the slave address for subsequent transfers.
-    fn select(&self, addr: u16) -> io::Result<()>;
-    /// Write raw bytes.
-    fn write(&self, bytes: &[u8]) -> io::Result<()>;
-}
-
-impl Bus for I2cBus {
-    fn select(&self, addr: u16) -> io::Result<()> {
-        I2cBus::select(self, addr)
-    }
-    fn write(&self, bytes: &[u8]) -> io::Result<()> {
-        I2cBus::write(self, bytes)
-    }
-}
+use crate::oled::Bus;
 
 /// SSD1306 init sequence for the given panel geometry (Adafruit_SSD1306
 /// defaults: VCC charge pump, page addressing, contrast 0xCF).
@@ -168,9 +149,28 @@ impl<B: Bus> Ssd1306<B> {
     }
 }
 
+impl<B: Bus> crate::oled::Oled for Ssd1306<B> {
+    fn width(&self) -> usize {
+        Ssd1306::width(self)
+    }
+
+    fn height(&self) -> usize {
+        Ssd1306::height(self)
+    }
+
+    fn write_frame(&self, frame: &[u8]) -> io::Result<()> {
+        Ssd1306::write_frame(self, frame)
+    }
+
+    fn clear(&self) -> io::Result<()> {
+        Ssd1306::clear(self)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::oled::DEFAULT_OLED_ADDR;
     use std::sync::Mutex;
 
     /// Mock bus that records every write and select.

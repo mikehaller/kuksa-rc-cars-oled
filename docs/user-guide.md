@@ -226,5 +226,5 @@ sudo systemctl enable --now kuksa-oled-display
 - `kuksa-broker: ... — reconnecting` — the Databroker is unreachable;
   check the endpoint (`--broker`), firewall and whether the broker uses
   TLS (the client speaks plain HTTP by default).
-- Panel stays dark — lower/raise the contrast in `src/oled-ssd1306.rs` if your
-  panel needs a different value.
+- Panel stays dark — lower/raise the contrast in `src/oled/ssd1306.rs`
+  if your panel needs a different value.
