@@ -84,7 +84,7 @@ one font-height tall plus `--line-spacing` blank lines, and the first
 line starts at pixel (0, 0).
 | `--renderer <name>` | `oled` | `oled`, `console` or `gif` (serve/once). |
 | `--page <name>` | — | Page to render: a `pages.yaml` name or a built-in one. |
-| `--text <lines>` | — | `once` only: render these text lines (`\n` separates). |
+| `--text <lines>` | — | `once` only: render these lines; repeatable. |
 | `--outfile <file>` | — | Output file: dump image, or GIF target. |
 | `--interval <secs>` | `1.0` | `serve` only: refresh interval. |
 | `--page-secs <secs>` | `5.0` | `serve` only: rotation period; `0` = off. |
@@ -171,6 +171,23 @@ names are rejected at startup.
 | `signals` | List all VSS signal paths from the databroker catalog. |
 | `once` | Render one page (`--page`) or text (`--text`), then exit. |
 | `clear` | Turn all OLED pixels off, then exit. |
+
+### Multiple text lines
+
+`--text` renders one line per occurrence and may be repeated; a single
+argument may also contain real newlines or the two-character escape
+`\n`:
+
+```bash
+# one line per flag (clearest in scripts)
+cargo run -- once --text "line one" --text "line two" --renderer console
+
+# a real newline inside one argument ($'...' is bash quoting)
+cargo run -- once --text $'line one\nline two' --renderer console
+
+# the two-character escape, portable across shells
+cargo run -- once --text 'line one\nline two' --renderer console
+```
 
 ## Running without hardware
 

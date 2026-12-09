@@ -137,8 +137,8 @@ struct RawCli {
     page_secs: Option<f64>,
     /// Page selection: `serve` pins one page, `once` requires it.
     page: Option<String>,
-    /// `once` only: static text lines to render.
-    text: Option<String>,
+    /// `once` only: static text lines to render (repeatable).
+    text: Vec<String>,
     /// `dump` only: output image file.
     outfile: Option<String>,
     /// Built-in font name (compiled into the binary).
@@ -213,7 +213,11 @@ fn resolve(raw: &RawCli, cfg: &config::Config) -> Result<Cli, String> {
         // Page names are validated against the page configuration in
         // the commands (they need to read `pages.yaml` first).
         page: raw.page.clone().or(cfg.page.clone()),
-        text: raw.text.clone(),
+        text: if raw.text.is_empty() {
+            None
+        } else {
+            Some(raw.text.join("\n"))
+        },
         outfile: raw.outfile.clone(),
         line_spacing: raw.line_spacing.unwrap_or(cfg.line_spacing),
         log_level: log::Level::parse(
@@ -386,7 +390,7 @@ fn parse(argv: &[String]) -> Result<ParseResult, String> {
         interval: None,
         page_secs: None,
         page: None,
-        text: None,
+        text: Vec::new(),
         outfile: None,
         line_spacing: None,
         log: None,
@@ -444,7 +448,11 @@ fn parse(argv: &[String]) -> Result<ParseResult, String> {
                     .filter(|v| *v >= 0.0)
             }
             "--page" => cli.page = next("--page", &mut fail),
-            "--text" => cli.text = next("--text", &mut fail),
+            "--text" => {
+                if let Some(t) = next("--text", &mut fail) {
+                    cli.text.push(t);
+                }
+            }
             "--line-spacing" => {
                 cli.line_spacing = next("--line-spacing", &mut fail).and_then(|v| v.parse().ok())
             }
@@ -504,7 +512,8 @@ fn print_help() {
          \x20 --page NAME          page to render: a name from 'pages.yaml'\n\
          \x20                        (or built-in 'kuksa'/'system'); serve:\n\
          \x20                        pin one page, once: required\n\
-         \x20 --text LINES         (once) render these text lines, '\\n' separates\n\
+         \x20 --text LINES         (once) render these text lines; repeat\n\
+         \x20                        the flag for more lines, '\\n' splits\n\
          \x20 --outfile FILE       (dump) output image file (.ppm or\n\
          \x20                        .png by extension); with\n\
          \x20                        '--renderer gif' the GIF target\n\
@@ -1001,6 +1010,21 @@ mod tests {
     }
 
     /// True when parsing *and* resolving fails.
+    #[test]
+    fn text_flag_is_repeatable() {
+        let raw = parse_ok(&["once", "--text", "one", "--text", "two"]);
+        let cli = resolve(&raw, &config::Config::default()).expect("valid");
+        assert_eq!(cli.text.as_deref(), Some("one\ntwo"));
+        // A single --text keeps its value verbatim (the renderer splits
+        // the two-character escape at frame time).
+        let cli = resolve(
+            &parse_ok(&["once", "--text", "one\\ntwo"]),
+            &config::Config::default(),
+        )
+        .expect("valid");
+        assert_eq!(cli.text.as_deref(), Some("one\\ntwo"));
+    }
+
     #[test]
     fn log_level_flag_and_default() {
         let cli = resolved(&["once", "--text", "x"]);
