@@ -29,7 +29,7 @@ pub struct I2cBus {
 }
 
 impl I2cBus {
-    /// Open /dev/i2c-<bus>.
+    /// Open `/dev/i2c-<bus>`.
     ///
     /// NB: uses `std::fs::OpenOptions` instead of raw `libc::open`: the
     /// variadic FFI call misbehaves on aarch64-unknown-linux-musl and

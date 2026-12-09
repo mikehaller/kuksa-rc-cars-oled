@@ -114,3 +114,26 @@ bundled `assets/*.ttf` files into `&'static [u8]` arrays plus a
 without any font file on the target.  The Kuksa VAL v2 gRPC types come
 from the official `kuksa-rust-sdk` crate, which compiles the upstream
 protos during its own build step (requires `protoc` there).
+
+## Code quality
+
+The repository guards its quality with the tools below; `pre-commit
+run --all-files` runs the first four over the whole tree.
+
+| Gate | Command |
+|------|---------|
+| Formatting | `cargo fmt --all -- --check` |
+| Lints | `cargo clippy --all-targets -- -D warnings` |
+| Tests | `cargo test` |
+| Rustdoc | `RUSTDOCFLAGS="-D warnings" cargo doc --no-deps` |
+| Coverage | `cargo tarpaulin` (target: > 80 %) |
+| Supply chain | `cargo deny check` (see `deny.toml`) |
+
+`cargo deny` verifies the dependency tree against the RustSec
+advisory database (known vulnerabilities), the license allow-list
+(permissive licenses only), duplicate crate versions and unexpected
+dependency sources.  Duplicate versions are warnings: the build
+dependency chain of `kuksa-rust-sdk` pulls second versions of
+`bitflags` and `hashbrown` that never reach the shipped binary.
+Install the tool with
+`cargo install cargo-deny` (or the prebuilt release archives).

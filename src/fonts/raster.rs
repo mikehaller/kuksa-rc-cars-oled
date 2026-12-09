@@ -112,7 +112,7 @@ fn ascii_ink_box(inner: &TtfFont, size: f32) -> (usize, i32) {
 const COVERAGE_THRESHOLD: u8 = 64;
 
 /// Draw `text` with its baseline at `(x, baseline_y)` — pixels whose
-/// coverage reaches [`COVERAGE_THRESHOLD`] are set.
+/// coverage reaches `COVERAGE_THRESHOLD` are set.
 pub fn draw(fb: &mut crate::render::Framebuffer, x: i32, baseline_y: i32, text: &str, font: &Font) {
     let mut pen = x as f32;
     for ch in text.chars() {

@@ -1,0 +1,44 @@
+# SPDX-License-Identifier: Apache-2.0
+# cargo-deny configuration for kuksa-oled-display.
+#
+# Run with:  cargo deny check
+#
+# Checks the dependency tree for rejected licenses, known
+# vulnerabilities (RustSec advisory DB), duplicate crate versions
+# and unexpected sources.  The allow-list stays deliberately small:
+# only permissive licenses compatible with Apache-2.0.
+
+[advisories]
+version = 2
+# Fail on any known vulnerability; fix or ignore with a justified id.
+ignore = []
+
+[licenses]
+version = 2
+# Reject licenses whose attribution text is not fully spelled out.
+confidence-threshold = 0.9
+allow = [
+    "0BSD",
+    "Apache-2.0",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "MIT",
+    "Unicode-3.0",
+    "Unicode-DFS-2016",
+    "Zlib",
+]
+
+[bans]
+# One version per crate keeps the binary small and reproducible.  The
+# build-dependency chain of kuksa-rust-sdk (prost-build, tempfile)
+# pulls second versions of bitflags/hashbrown that never reach the
+# shipped binary, so duplicates are reported as warnings instead of
+# failing the gate.
+multiple-versions = "warn"
+wildcards = "deny"
+skip = []
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"

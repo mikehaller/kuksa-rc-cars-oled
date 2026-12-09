@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Font handling: the generated built-in font registry ([`builtin`])
-//! and the runtime rasterizer ([`raster`]).
+//! and the runtime rasterizer (`raster`).
 //!
 //! The registry is compiled into the binary by `build.rs`, so the
 //! target needs no font file; arbitrary TTF files can still be loaded
