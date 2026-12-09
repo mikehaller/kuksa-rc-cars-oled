@@ -88,6 +88,15 @@ impl PageSet {
         self.templates.contains_key(name)
     }
 
+    /// True when any page template references the `${rate}` builtin
+    /// (directly or via an alias).  Then the broker client subscribes to
+    /// every catalog signal so the update rate sees the real load;
+    /// otherwise it subscribes only to the displayed paths.
+    pub fn uses_rate(&self) -> bool {
+        let mut templates = self.templates.values().chain(self.aliases.values());
+        templates.any(|t| variables::keys(t).iter().any(|k| k == "rate"))
+    }
+
     /// The VSS paths referenced by all templates — the signals to keep
     /// values for (built-ins, parameters and aliases are skipped).
     pub fn watched_paths(&self) -> Vec<String> {
@@ -137,6 +146,35 @@ impl PageSet {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// PageSet with the given name → template map (no params/aliases).
+    fn pages_with(templates: &[(&str, &str)]) -> PageSet {
+        PageSet {
+            parameters: HashMap::new(),
+            aliases: HashMap::new(),
+            names: templates.iter().map(|(n, _)| n.to_string()).collect(),
+            templates: templates
+                .iter()
+                .map(|(n, t)| (n.to_string(), t.to_string()))
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn uses_rate_detects_the_builtin() {
+        // No ${rate}: the client may subscribe only the displayed paths.
+        assert!(!pages_with(&[("a", "${Vehicle.Speed}\n${signals}")]).uses_rate());
+        // ${rate} (also with formatting or a default) switches on
+        // full-catalog subscription.
+        assert!(pages_with(&[("a", "Updates ${rate}/s")]).uses_rate());
+        assert!(pages_with(&[("a", "${rate:.0f}%n/a")]).uses_rate());
+        // A rate-like *path* (e.g. Vehicle.Rate) must not count.
+        assert!(!pages_with(&[("a", "${Vehicle.Rate}")]).uses_rate());
+        // ...but an alias whose body contains ${rate} does.
+        let mut set = pages_with(&[("a", "${r}/s")]);
+        set.aliases.insert("r".to_string(), "${rate}".to_string());
+        assert!(set.uses_rate());
+    }
 
     #[test]
     fn watched_paths_exclude_builtins_and_aliases() {

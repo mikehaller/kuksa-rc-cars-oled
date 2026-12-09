@@ -35,15 +35,19 @@ shared `BrokerState` up to date:
 - `GetServerInfo` — Databroker name and version (refreshed every 30 s).
 - `ListMetadata` — counts signals and actuators under the `Vehicle`
   root; branch nodes (no data type) are not counted.
-- `Subscribe` — subscribes to every signal and counts datapoint
-  notifications, which yields the update rate as observed by this client.
-  The initial value burst right after (re)connect is skipped so the rate
-  reflects real updates.
+- `Subscribe` — subscribes only to the signals the pages actually
+  display (derived from the page templates), and counts datapoint
+  notifications.  Only when a page uses the `${rate}` builtin does the
+  client subscribe to *every* catalog signal, because the update-rate
+  counter then needs the full load.  The initial value burst right after
+  (re)connect is skipped so the rate reflects real updates.
 
 The latest values of the signals referenced by the page templates are
 kept — the watch list is derived from the templates (`pages.yaml` or
-the built-in pages), not hard-coded. On connection errors the client
-reconnects every second.
+the built-in pages), not hard-coded.  When nothing is watched (and no
+rate is shown), no subscription is made at all; the client just keeps
+the connection state fresh. On connection errors the client reconnects
+every second.
 
 ## main.rs — render loop
 

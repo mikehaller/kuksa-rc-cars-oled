@@ -702,6 +702,9 @@ fn check_page(pages: &PageSet, name: Option<&String>) {
 fn spawn_broker(cli: &Cli, pages: &PageSet) -> BrokerState {
     let state = BrokerState::new();
     state.set_watch(pages.watched_paths());
+    // Full-catalog subscription (and update-rate counting) is only
+    // worth its traffic while a page actually shows ${rate}.
+    state.set_rate_counting(pages.uses_rate());
     broker::spawn(state.clone(), cli.broker.clone(), cli.token.clone());
     state
 }

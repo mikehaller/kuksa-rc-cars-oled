@@ -6,9 +6,11 @@
 //!
 //! * `GetServerInfo`  → Databroker name + version
 //! * `ListMetadata`   → signal/actuator counts from the metadata catalog
-//! * `Subscribe`      → counts every datapoint notification for all
-//!   signals, which yields the real "VSS Updates/Second" as observed by
-//!   this client (the initial burst right after (re)connect is skipped).
+//! * `Subscribe`      → the signals the pages actually display: only the
+//!   paths referenced by the page templates, unless a page uses the
+//!   `${rate}` builtin — then every catalog signal is subscribed so the
+//!   "VSS Updates/Second" counter sees the real update load (the initial
+//!   burst right after (re)connect is skipped).
 //!
 //! The render loop in `main.rs` only reads the shared state — no gRPC
 //! code on the hot path.
@@ -54,6 +56,10 @@ struct Inner {
     connected: AtomicBool,
     /// Cumulative datapoint notifications since (re)connect.
     updates: AtomicU64,
+    /// Whether the update rate is needed (`${rate}` on a page): then
+    /// every catalog signal is subscribed; otherwise only the watched
+    /// paths are (much less traffic for a display client).
+    rate_counting: AtomicBool,
     /// Latest value of every watched signal (display strings).  Only
     /// the few watched signals live here, so snapshots copy a small map
     /// (the large catalog/units maps are shared via `Arc` instead).
@@ -100,6 +106,7 @@ impl BrokerState {
                 actors: AtomicUsize::new(0),
                 connected: AtomicBool::new(false),
                 updates: AtomicU64::new(0),
+                rate_counting: AtomicBool::new(false),
                 values: Mutex::new(HashMap::new()),
                 watch: Mutex::new(HashSet::new()),
                 catalog: Mutex::new(Arc::new(HashSet::new())),
@@ -124,6 +131,17 @@ impl BrokerState {
 
     pub fn add_updates(&self, n: u64) {
         self.inner.updates.fetch_add(n, Ordering::Relaxed);
+    }
+
+    /// Enable full-catalog subscription + update-rate counting (only
+    /// worth it while a page shows `${rate}`).
+    pub fn set_rate_counting(&self, on: bool) {
+        self.inner.rate_counting.store(on, Ordering::Relaxed);
+    }
+
+    /// Whether the update rate is being counted (see [`Self::set_rate_counting`]).
+    pub fn rate_counting(&self) -> bool {
+        self.inner.rate_counting.load(Ordering::Relaxed)
     }
 
     pub fn record_value(&self, path: &str, value: String) {
@@ -244,9 +262,30 @@ async fn run_once(state: &BrokerState, endpoint: &str, token: Option<&str>) -> R
         return Err("no signals in metadata catalog".into());
     }
 
-    // Subscribe to every signal; count datapoint notifications.
+    // Subscribe only to what the display needs: with `${rate}` in use,
+    // every catalog signal (the update counter needs the full load);
+    // otherwise just the paths the page templates reference.  This keeps
+    // the traffic (and the client's resource use) proportional to what
+    // is actually shown.
+    let subscribe_paths: Vec<String> = if state.rate_counting() {
+        paths
+    } else {
+        paths.into_iter().filter(|p| state.is_watched(p)).collect()
+    };
+    if subscribe_paths.is_empty() {
+        // Nothing to display from the databroker: an empty subscription
+        // would be rejected, so keep the connection state fresh with
+        // periodic server-info checks instead.
+        loop {
+            tokio::time::sleep(REFRESH).await;
+            if let Err(e) = fetch_server_info(&mut client, token).await {
+                state.set_connected(false);
+                return Err(e);
+            }
+        }
+    }
     let mut req = Request::new(SubscribeRequest {
-        signal_paths: paths,
+        signal_paths: subscribe_paths,
         buffer_size: BUFFER_SIZE,
         filter: None,
     });
@@ -564,7 +603,11 @@ mod server_tests {
         }
     }
 
-    struct MockVal;
+    struct MockVal {
+        /// `signal_paths` of the SubscribeRequest, if the client
+        /// subscribed at all (None = no subscription happened).
+        subscribed: std::sync::Arc<std::sync::Mutex<Option<Vec<String>>>>,
+    }
 
     #[async_trait]
     impl Val for MockVal {
@@ -591,8 +634,9 @@ mod server_tests {
 
         async fn subscribe(
             &self,
-            _: tonic::Request<proto::SubscribeRequest>,
+            req: tonic::Request<proto::SubscribeRequest>,
         ) -> Result<tonic::Response<Self::SubscribeStream>, tonic::Status> {
+            *self.subscribed.lock().unwrap() = Some(req.into_inner().signal_paths);
             let mut entries = std::collections::HashMap::new();
             // One watched value.
             entries.insert(
@@ -705,24 +749,33 @@ mod server_tests {
         l.local_addr().unwrap().port()
     }
 
-    #[tokio::test]
-    async fn run_once_populates_state() {
+    /// Start MockVal on an ephemeral port; returns (port, capture).
+    /// The capture receives the `signal_paths` of the SubscribeRequest.
+    async fn spawn_mock_val() -> (u16, std::sync::Arc<std::sync::Mutex<Option<Vec<String>>>>) {
         let port = ephemeral_port();
         let addr = format!("127.0.0.1:{}", port).parse().unwrap();
-        let server = tokio::spawn(async move {
+        let subscribed = std::sync::Arc::new(std::sync::Mutex::new(None));
+        let cap = std::sync::Arc::clone(&subscribed);
+        tokio::spawn(async move {
             tonic::transport::Server::builder()
-                .add_service(ValServer::new(MockVal))
+                .add_service(ValServer::new(MockVal { subscribed: cap }))
                 .serve(addr)
                 .await
         });
-
-        // Wait until the server accepts connections.
+        // Wait until the server accepts connections (async sleep: the
+        // test runtime must keep running the server task).
         for _ in 0..50 {
             if std::net::TcpStream::connect(format!("127.0.0.1:{}", port)).is_ok() {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
+        (port, subscribed)
+    }
+
+    #[tokio::test]
+    async fn run_once_populates_state() {
+        let (port, subscribed) = spawn_mock_val().await;
 
         let state = BrokerState::new();
         // The subscription stream ends right after the initial burst, so
@@ -730,6 +783,12 @@ mod server_tests {
         state.set_watch(vec!["Vehicle.A".to_string()]);
         let result = run_once(&state, &format!("http://127.0.0.1:{}", port), None).await;
         assert!(result.is_err(), "subscription closed -> expected error");
+        // Only the displayed signal was subscribed — the catalog holds
+        // two signals (Vehicle.A, Vehicle.B), Vehicle.B stays out.
+        assert_eq!(
+            subscribed.lock().unwrap().as_deref(),
+            Some(&["Vehicle.A".to_string()][..])
+        );
 
         let s = state.snapshot();
         assert_eq!(s.server_name.as_deref(), Some("mock-broker"));
@@ -745,7 +804,37 @@ mod server_tests {
         assert_eq!(s.value("Vehicle.A"), Some("12.5"));
         assert!(s.has_path("Vehicle.A"));
         assert!(!s.has_path("Vehicle.Branch"));
+    }
 
-        server.abort();
+    #[tokio::test]
+    async fn subscription_covers_all_signals_when_rate_is_used() {
+        // With `${rate}` in use the update counter needs the full load:
+        // every catalog signal gets subscribed.
+        let (port, subscribed) = spawn_mock_val().await;
+        let state = BrokerState::new();
+        state.set_watch(vec!["Vehicle.A".to_string()]);
+        state.set_rate_counting(true);
+        let _ = run_once(&state, &format!("http://127.0.0.1:{}", port), None).await;
+        let mut paths = subscribed.lock().unwrap().clone().expect("subscribed");
+        paths.sort();
+        assert_eq!(
+            paths,
+            vec!["Vehicle.A".to_string(), "Vehicle.B".to_string()]
+        );
+    }
+
+    #[tokio::test]
+    async fn no_subscription_when_nothing_is_displayed() {
+        // Nothing watched and no rate: no SubscribeRequest at all — the
+        // client heartbeats instead (cancelled here via timeout).
+        let (port, subscribed) = spawn_mock_val().await;
+        let state = BrokerState::new();
+        let result = tokio::time::timeout(
+            Duration::from_millis(300),
+            run_once(&state, &format!("http://127.0.0.1:{}", port), None),
+        )
+        .await;
+        assert!(result.is_err(), "heartbeat loop -> expected timeout");
+        assert!(subscribed.lock().unwrap().is_none(), "must not subscribe");
     }
 }

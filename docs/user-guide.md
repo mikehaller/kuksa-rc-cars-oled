@@ -32,8 +32,9 @@ kuksa-oled-display serve --token jwt.txt        # with JWT authentication
 
 Running without a command prints the help text.
 
-The program connects to the Databroker, subscribes to all signals and
-starts rendering. Pages rotate every 5 seconds (`--page-secs`); pin one
+The program connects to the Databroker, subscribes to the signals the
+pages display (all of them, while a page shows the update rate `${rate}`)
+and starts rendering. Pages rotate every 5 seconds (`--page-secs`); pin one
 page with `--page`. Without a `pages.yaml` (see below), two built-in
 pages rotate:
 
