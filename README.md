@@ -17,6 +17,7 @@ A status icon in the top-right corner indicates the connection state
 (check mark while connected, warning triangle otherwise).
 
 Documentation: [User Guide](docs/user-guide.md) |
+[Command Reference](docs/commands.md) |
 [Architecture](docs/architecture.md) |
 [Integration Test](docs/integrationtest.md) |
 [Troubleshooting](docs/troubleshooting.md)

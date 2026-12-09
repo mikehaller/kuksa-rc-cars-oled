@@ -251,3 +251,10 @@ sudo systemctl enable --now kuksa-oled-display
   TLS (the client speaks plain HTTP by default).
 - Panel stays dark — lower/raise the contrast in `src/oled/ssd1306.rs`
   if your panel needs a different value.
+
+## See also
+
+- [Command reference](commands.md) — every command with real console
+  output from a workstation and a Jetson.
+- [Architecture](architecture.md), [Integration test](integrationtest.md)
+  and [Troubleshooting](troubleshooting.md).
