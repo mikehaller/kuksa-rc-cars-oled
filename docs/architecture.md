@@ -99,8 +99,9 @@ raw write, combined write-then-read via `I2C_RDWR`).
 `oled/oled.rs` holds the generic interface — the `Bus` trait and the
 `Oled` panel trait.  `oled/ssd1306.rs` implements the SSD1306 driver
 (charge pump on, page addressing, segment remap, contrast) and writes
-full frames page by page.  The panel geometry (width/height) and the I2C address are
-configurable, so other SSD1306 panels (e.g. 128x64) work as well;
+full frames page by page.  The panel geometry (width/height) and the
+I2C address are configurable, so other SSD1306 panels (e.g. 128x64)
+work as well;
 other controller chips can be added as sibling drivers.
 
 ## Generated code
