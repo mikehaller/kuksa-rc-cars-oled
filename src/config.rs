@@ -98,7 +98,7 @@ impl Default for FontConfig {
         Self {
             name: None,
             file: None,
-            size: crate::font::DEFAULT_FONT_SIZE,
+            size: crate::fonts::DEFAULT_FONT_SIZE,
         }
     }
 }
@@ -223,7 +223,7 @@ page: system
             serde_yaml_ng::from_str("font:\n  name: spleen-5x8\n  size: 9.0\n").unwrap();
         assert_eq!(c.font.name.as_deref(), Some("spleen-5x8"));
         assert_eq!(c.font.size, 9.0);
-        assert_eq!(Config::default().font.size, crate::font::DEFAULT_FONT_SIZE);
+        assert_eq!(Config::default().font.size, crate::fonts::DEFAULT_FONT_SIZE);
     }
 
     #[test]

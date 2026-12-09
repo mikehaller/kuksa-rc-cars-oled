@@ -9,7 +9,7 @@
 
 pub mod broker;
 pub mod config;
-pub mod font;
+pub mod fonts;
 pub mod i2c;
 #[path = "oled-ssd1306.rs"]
 pub mod oled_ssd1306;

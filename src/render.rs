@@ -14,7 +14,7 @@
 use gif::{Encoder as GifEncoder, Frame as GifFrame, Repeat as GifRepeat};
 use png::{ColorType, Encoder};
 
-use crate::font::{self, Font};
+use crate::fonts::{self, Font};
 
 /// Left text margin — zero, so text starts at the first pixel.
 pub const TEXT_X: i32 = 0;
@@ -249,7 +249,7 @@ pub fn to_gif(frames: &[Framebuffer], delay_cs: u16) -> Result<Vec<u8>, String> 
 
 /// Truncate `text` from the end (adding "..") so it fits `max_w` pixels.
 pub fn truncate(text: &str, max_w: i32, font: &Font) -> String {
-    if font::text_width(text, font) <= max_w {
+    if fonts::text_width(text, font) <= max_w {
         return text.to_string();
     }
     let mut s = text.to_string();
@@ -259,7 +259,7 @@ pub fn truncate(text: &str, max_w: i32, font: &Font) -> String {
         } else {
             format!("{}..", s)
         };
-        if font::text_width(&cand, font) <= max_w || s.is_empty() {
+        if fonts::text_width(&cand, font) <= max_w || s.is_empty() {
             return cand;
         }
         s.pop();
@@ -289,12 +289,12 @@ fn draw_pair(
 ) {
     if value.is_empty() {
         let max_w = right_x - TEXT_X;
-        font::draw(fb, TEXT_X, baseline, &truncate(label, max_w, font), font);
+        fonts::draw(fb, TEXT_X, baseline, &truncate(label, max_w, font), font);
         return;
     }
-    let value_w = font::text_width(value, font);
+    let value_w = fonts::text_width(value, font);
     let label_max = right_x - PAIR_GAP - value_w - TEXT_X;
-    font::draw(
+    fonts::draw(
         fb,
         TEXT_X,
         baseline,
@@ -302,7 +302,7 @@ fn draw_pair(
         font,
     );
     let vx = right_x - value_w;
-    font::draw(fb, vx, baseline, value, font);
+    fonts::draw(fb, vx, baseline, value, font);
 }
 
 /// Render one complete frame onto a framebuffer of the given geometry.
@@ -316,7 +316,7 @@ pub fn render(frame: &Frame, display: &Display, font: &Font) -> Framebuffer {
     for (i, line) in frame.lines.iter().enumerate().take(rows as usize) {
         let baseline = font.baseline0() + i as i32 * pitch;
         match line {
-            Line::Full(text) => font::draw(&mut fb, TEXT_X, baseline, text, font),
+            Line::Full(text) => fonts::draw(&mut fb, TEXT_X, baseline, text, font),
             // The top line shares its row with the icon corner.
             Line::Pair(label, value) => {
                 let rx = if i == 0 {
@@ -328,7 +328,7 @@ pub fn render(frame: &Frame, display: &Display, font: &Font) -> Framebuffer {
             }
             Line::Cells(cells) => {
                 for (x, text) in cells {
-                    font::draw(&mut fb, *x, baseline, text, font);
+                    fonts::draw(&mut fb, *x, baseline, text, font);
                 }
             }
         }
@@ -427,9 +427,9 @@ mod tests {
         // A very long label must be truncated so the value stays intact.
         let font = test_font();
         let long = "a-very-long-signal-name-that-does-not-fit";
-        let label_max = 117 - PAIR_GAP - font::text_width("0.7.2", &font) - TEXT_X;
+        let label_max = 117 - PAIR_GAP - fonts::text_width("0.7.2", &font) - TEXT_X;
         let truncated = truncate(long, label_max, &font);
-        assert!(font::text_width(&truncated, &font) <= label_max);
+        assert!(fonts::text_width(&truncated, &font) <= label_max);
         assert!(truncated.ends_with(".."));
     }
 
@@ -514,7 +514,7 @@ mod tests {
         // Every display line must stay within the panel width: the widest
         // expected line ("297 VSS Signals 6 Actors") plus the 4-px margin.
         let font = test_font();
-        let ink = font::text_width("297 VSS Signals 6 Actors", &font);
+        let ink = fonts::text_width("297 VSS Signals 6 Actors", &font);
         assert!(TEXT_X + ink <= Display::default().width as i32);
     }
 }
@@ -533,7 +533,7 @@ mod truncate_tests {
     fn truncate_long_text_gets_dots() {
         let font = Font::default_font().unwrap();
         let t = truncate("databroker-very-long-name", 20, &font);
-        assert!(font::text_width(&t, &font) <= 20);
+        assert!(fonts::text_width(&t, &font) <= 20);
         assert!(t.ends_with(".."));
     }
 

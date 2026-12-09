@@ -30,7 +30,7 @@ use std::time::{Duration, Instant};
 
 use kuksa_oled_display::broker::{self, BrokerState};
 use kuksa_oled_display::config;
-use kuksa_oled_display::font::{self, Font};
+use kuksa_oled_display::fonts::{self, Font};
 use kuksa_oled_display::i2c::I2cBus;
 use kuksa_oled_display::oled_ssd1306::Ssd1306;
 use kuksa_oled_display::pages::{self, PageSet};
@@ -233,11 +233,11 @@ fn resolve(raw: &RawCli, cfg: &config::Config) -> Result<Cli, String> {
         return Err("'font-name' and 'font-file' are mutually exclusive".to_string());
     }
     if let Some(name) = cli.font_name.as_deref() {
-        if !font::is_built_in(name) {
+        if !fonts::is_built_in(name) {
             return Err(format!(
                 "unknown built-in font '{}' (available: {})",
                 name,
-                font::built_in_names().join(", ")
+                fonts::built_in_names().join(", ")
             ));
         }
     }
@@ -620,9 +620,9 @@ fn broker_snapshot(state: &BrokerState) -> (broker::State, u64) {
 fn load_font(cli: &Cli) -> Font {
     let size = cli.font_size;
     let font = match (&cli.font_name, &cli.font_file) {
-        (Some(name), None) => font::built_in_font(name, size),
+        (Some(name), None) => fonts::built_in_font(name, size),
         (None, Some(path)) => Font::from_path(Path::new(path), size),
-        (None, None) => font::built_in_font(font::DEFAULT_FONT_NAME, size),
+        (None, None) => fonts::built_in_font(fonts::DEFAULT_FONT_NAME, size),
         (Some(_), Some(_)) => unreachable!("mutually exclusive, validated in resolve"),
     };
     font.unwrap_or_else(|e| panic!("cannot load font: {}", e))
@@ -740,7 +740,7 @@ fn cmd_check(cli: &Cli) -> i32 {
     let font_desc = match (&cli.font_name, &cli.font_file) {
         (Some(name), _) => format!("built-in '{name}'"),
         (None, Some(path)) => path.clone(),
-        (None, None) => format!("built-in '{}' (default)", font::DEFAULT_FONT_NAME),
+        (None, None) => format!("built-in '{}' (default)", fonts::DEFAULT_FONT_NAME),
     };
     println!("  font:        {} ({:.1}px)", font_desc, cli.font_size);
     println!("  interval:    {:.1}s", cli.interval);

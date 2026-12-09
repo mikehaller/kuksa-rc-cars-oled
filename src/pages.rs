@@ -200,7 +200,7 @@ pub fn text_frame(text: &str) -> Frame {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::font::Font;
+    use crate::fonts::Font;
     use crate::render::{render, Display};
 
     fn test_font() -> Font {
@@ -328,6 +328,6 @@ mod tests {
         // text_width is still used by nothing in pages anymore but is
         // part of the public API; keep a smoke test for it.
         let font = test_font();
-        assert!(crate::font::text_width("hello", &font) > 0);
+        assert!(crate::fonts::text_width("hello", &font) > 0);
     }
 }
