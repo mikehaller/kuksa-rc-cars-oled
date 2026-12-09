@@ -142,6 +142,8 @@ struct RawCli {
     page_secs: Option<f64>,
     /// Page selection: `serve` pins one page, `once` requires it.
     page: Option<String>,
+    /// `serve` only: comma-separated page rotation order.
+    pages: Option<String>,
     /// `once` only: static text lines to render (repeatable).
     text: Vec<String>,
     /// `dump` only: output image file.
@@ -185,6 +187,8 @@ struct Cli {
     page_secs: f64,
     /// Page selection: `serve` pins one page, `once` requires it.
     page: Option<String>,
+    /// `serve` only: page rotation order (None: the pages.yaml order).
+    pages: Option<Vec<String>>,
     /// `once` only: static text lines to render.
     text: Option<String>,
     /// `dump` only: output image file.
@@ -203,6 +207,24 @@ struct Cli {
     nice: i64,
     /// Syslog file for the built-in "syslog" page (None: auto-detect).
     syslog: Option<String>,
+}
+
+/// Parse the comma-separated `--pages` list: trim entries, drop empty
+/// ones; at least one name is required when the flag is present.
+fn parse_pages_list(raw: Option<&str>) -> Result<Option<Vec<String>>, String> {
+    let Some(raw) = raw else {
+        return Ok(None);
+    };
+    let list: Vec<String> = raw
+        .split(',')
+        .map(|p| p.trim())
+        .filter(|p| !p.is_empty())
+        .map(|p| p.to_string())
+        .collect();
+    if list.is_empty() {
+        return Err("--pages requires at least one page name".to_string());
+    }
+    Ok(Some(list))
 }
 
 /// Merge raw CLI flags over the config file and validate the result.
@@ -231,6 +253,7 @@ fn resolve(raw: &RawCli, cfg: &config::Config) -> Result<Cli, String> {
         // Page names are validated against the page configuration in
         // the commands (they need to read `pages.yaml` first).
         page: raw.page.clone().or(cfg.page.clone()),
+        pages: parse_pages_list(raw.pages.as_deref())?,
         text: if raw.text.is_empty() {
             None
         } else {
@@ -398,6 +421,7 @@ fn parse(argv: &[String]) -> Result<ParseResult, String> {
                     | "--margin-top"
                     | "--margin-left"
                     | "--page"
+                    | "--pages"
                     | "--text"
                     | "--outfile"
                     | "--renderer"
@@ -436,6 +460,7 @@ fn parse(argv: &[String]) -> Result<ParseResult, String> {
         interval: None,
         page_secs: None,
         page: None,
+        pages: None,
         text: Vec::new(),
         outfile: None,
         line_spacing: None,
@@ -498,6 +523,12 @@ fn parse(argv: &[String]) -> Result<ParseResult, String> {
                     .filter(|v| *v >= 0.0)
             }
             "--page" => cli.page = next("--page", &mut fail),
+            "--pages" => {
+                if cli.command != Command::Serve {
+                    return Err("--pages is only valid for 'serve'".to_string());
+                }
+                cli.pages = next("--pages", &mut fail);
+            }
             "--text" => {
                 if let Some(t) = next("--text", &mut fail) {
                     cli.text.push(t);
@@ -574,6 +605,9 @@ fn print_help() {
          \x20 --page NAME          page to render: a name from 'pages.yaml'\n\
          \x20                        (or built-in 'kuksa'/'system'); serve:\n\
          \x20                        pin one page, once: required\n\
+         \x20 --pages LIST         (serve) rotate these comma-separated\n\
+         \x20                        pages in this order (overrides the\n\
+         \x20                        'order' list in pages.yaml)\n\
          \x20 --text LINES         (once) render these text lines; repeat\n\
          \x20                        the flag for more lines, '\\n' splits\n\
          \x20 --outfile FILE       (dump) output image file (.ppm or\n\
@@ -841,6 +875,24 @@ fn cmd_serve(cli: &Cli) {
     lower_priority(cli.nice);
     let pages = load_pages();
     check_page(&pages, cli.page.as_ref());
+    // Rotation order: the `--pages` list (CLI) wins over the pages.yaml
+    // `order` list / the default; every name must be a known page.
+    let rotation: Vec<String> = match &cli.pages {
+        Some(list) => {
+            for name in list {
+                if !pages.has(name) {
+                    eprintln!(
+                        "error: unknown page '{}' in --pages (see {} or --help)",
+                        name,
+                        pages::PAGES_FILE
+                    );
+                    std::process::exit(2);
+                }
+            }
+            list.clone()
+        }
+        None => pages.names().to_vec(),
+    };
     let state = spawn_broker(cli, &pages);
     let syslog_state = syslog::State::new();
     syslog::spawn(syslog_state.clone(), cli.syslog.clone());
@@ -853,6 +905,7 @@ fn cmd_serve(cli: &Cli) {
         page_secs: cli.page_secs,
         pinned: cli.page.clone(),
         pages: &pages,
+        rotation,
         syslog: &syslog_state,
         startup_min: STARTUP_MIN,
     };
@@ -1114,6 +1167,9 @@ struct RenderCtx<'a> {
     pinned: Option<String>,
     /// Page configuration (names, templates, parameters).
     pages: &'a PageSet,
+    /// Page names to rotate through, in order (the `--pages` override or
+    /// the pages.yaml `order`/default).
+    rotation: Vec<String>,
     /// Newest syslog entry for the built-in "syslog" page.
     syslog: &'a syslog::State,
     /// Shortest startup page duration (0 in tests).
@@ -1128,7 +1184,7 @@ fn render_loop<P: Panel>(state: &BrokerState, panel: &P, ctx: &RenderCtx, stop: 
     // rate shown by `${rate}`.
     let mut last_updates = 0u64;
     let mut frame_no = 0u64;
-    let names = ctx.pages.names();
+    let names = &ctx.rotation;
     let mut page_idx = ctx
         .pinned
         .as_ref()
@@ -1337,6 +1393,43 @@ mod tests {
         // Out-of-range values are rejected (only lowering is allowed).
         assert!(resolved_err(&["serve", "--nice", "25"]));
         assert!(resolved_err(&["serve", "--nice", "-1"]));
+    }
+
+    #[test]
+    fn pages_flag_rotation_order() {
+        // Absent: no explicit rotation order (pages.yaml/default wins).
+        assert_eq!(resolved(&["serve"]).pages, None);
+        // Comma-separated list, trimmed and split into names.
+        let cli = resolved(&["serve", "--pages", "kuksa, system ,overview"]);
+        assert_eq!(
+            cli.pages,
+            Some(vec![
+                "kuksa".to_string(),
+                "system".to_string(),
+                "overview".to_string()
+            ])
+        );
+        // A single page is fine.
+        assert_eq!(
+            resolved(&["serve", "--pages", "kuksa"]).pages,
+            Some(vec!["kuksa".to_string()])
+        );
+    }
+
+    #[test]
+    fn pages_flag_validation() {
+        // Only serve rotates pages.
+        assert!(resolved_err(&["once", "--text", "x", "--pages", "kuksa"]));
+        assert!(resolved_err(&[
+            "dump",
+            "--outfile",
+            "x.ppm",
+            "--pages",
+            "kuksa"
+        ]));
+        // An empty / whitespace-only list is rejected.
+        assert!(resolved_err(&["serve", "--pages", ""]));
+        assert!(resolved_err(&["serve", "--pages", " , "]));
     }
 
     #[test]
@@ -1703,6 +1796,7 @@ mod tests {
             page_secs,
             pinned,
             pages: &pages,
+            rotation: pages.names().to_vec(),
             syslog: &syslog_state,
             startup_min: Duration::ZERO,
         };
@@ -1727,6 +1821,7 @@ mod tests {
             page_secs: 0.0,
             pinned: None,
             pages,
+            rotation: pages.names().to_vec(),
             syslog,
             startup_min: Duration::ZERO,
         }
@@ -1740,6 +1835,44 @@ mod tests {
         let state = broker_state();
         for (i, f) in frames.iter().enumerate() {
             assert_eq!(f, &expected(&state, "kuksa", i as u64));
+        }
+    }
+
+    #[test]
+    fn render_loop_follows_custom_rotation() {
+        // A rotation list of a single page renders only that page: the
+        // loop follows `ctx.rotation` (the `--pages` override), not
+        // `pages.names()`.
+        let panel = MockPanel::default();
+        let stop = std::sync::Arc::new(AtomicBool::new(false));
+        let s = std::sync::Arc::clone(&stop);
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(100));
+            s.store(true, Ordering::Relaxed);
+        });
+        let display = Display::default();
+        let pages = PageSet::load().expect("built-in defaults load");
+        let syslog_state = syslog::State::new();
+        let ctx = RenderCtx {
+            display: &display,
+            font: test_font(),
+            interval: Duration::from_millis(1),
+            page_secs: 0.0,
+            pinned: None,
+            pages: &pages,
+            rotation: vec!["system".to_string()],
+            syslog: &syslog_state,
+            startup_min: Duration::ZERO,
+        };
+        render_loop(&broker_state(), &panel, &ctx, &stop);
+        let state = broker_state();
+        let frames = panel.frames.lock().unwrap();
+        // The trailing shutdown page is excluded.
+        let content = &frames[..frames.len().saturating_sub(1)];
+        assert!(!content.is_empty());
+        for f in content {
+            let is_system = (0..2).any(|b| f == &expected(&state, "system", b));
+            assert!(is_system, "every frame should be the system page");
         }
     }
 

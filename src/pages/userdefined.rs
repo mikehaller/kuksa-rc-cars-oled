@@ -29,10 +29,41 @@ struct PagesFile {
     aliases: HashMap<String, String>,
     /// Page name → template (multi-line).
     pages: HashMap<String, String>,
+    /// Optional rotation order: the page names to rotate through, in
+    /// order.  When absent the pages rotate alphabetically.
+    #[serde(default)]
+    order: Option<Vec<String>>,
+}
+
+/// Resolve the rotation order: the explicit `order` list (selecting
+/// and ordering the pages) or, when absent, alphabetical by name.
+fn resolve_order(
+    pages: &HashMap<String, String>,
+    order: Option<Vec<String>>,
+) -> Result<Vec<String>, String> {
+    match order {
+        Some(order) => {
+            if order.is_empty() {
+                return Err("'order' must not be empty".to_string());
+            }
+            for name in &order {
+                if !pages.contains_key(name) {
+                    return Err(format!("'order' references unknown page '{}'", name));
+                }
+            }
+            Ok(order)
+        }
+        None => {
+            let mut names: Vec<String> = pages.keys().cloned().collect();
+            names.sort();
+            Ok(names)
+        }
+    }
 }
 
 /// The loaded page configuration: parameters, aliases and the pages
-/// themselves (rotation order = alphabetical by name).
+/// themselves (rotation order: the pages.yaml `order` list, else
+/// alphabetical by name).
 pub struct PageSet {
     parameters: HashMap<String, String>,
     aliases: HashMap<String, String>,
@@ -52,8 +83,10 @@ impl PageSet {
                 if file.pages.is_empty() {
                     return Err(format!("{}: no pages defined", PAGES_FILE));
                 }
-                let mut names: Vec<String> = file.pages.keys().cloned().collect();
-                names.sort();
+                // Rotation order: the explicit `order` list (selecting
+                // and ordering the pages), else alphabetical.
+                let names = resolve_order(&file.pages, file.order)
+                    .map_err(|e| format!("{}: {}", PAGES_FILE, e))?;
                 Ok(PageSet {
                     parameters: file.parameter,
                     aliases: file.aliases,
@@ -159,6 +192,47 @@ mod tests {
                 .map(|(n, t)| (n.to_string(), t.to_string()))
                 .collect(),
         }
+    }
+
+    #[test]
+    fn resolve_order_explicit_and_alphabetical() {
+        let pages: HashMap<String, String> = [
+            ("kuksa".to_string(), "t".to_string()),
+            ("system".to_string(), "t".to_string()),
+            ("overview".to_string(), "t".to_string()),
+        ]
+        .into_iter()
+        .collect();
+        // No order: alphabetical.
+        assert_eq!(
+            resolve_order(&pages, None).unwrap(),
+            vec![
+                "kuksa".to_string(),
+                "overview".to_string(),
+                "system".to_string()
+            ]
+        );
+        // Explicit order: exactly the listed pages, in that order (a
+        // subset is fine — it selects which pages rotate).
+        assert_eq!(
+            resolve_order(
+                &pages,
+                Some(vec!["system".to_string(), "kuksa".to_string()])
+            )
+            .unwrap(),
+            vec!["system".to_string(), "kuksa".to_string()]
+        );
+    }
+
+    #[test]
+    fn resolve_order_rejects_unknown_and_empty() {
+        let pages: HashMap<String, String> =
+            [("a".to_string(), "t".to_string())].into_iter().collect();
+        // Unknown page in the order list is a hard error.
+        let err = resolve_order(&pages, Some(vec!["nope".to_string()])).unwrap_err();
+        assert!(err.contains("unknown page"), "{}", err);
+        // An empty order list is rejected too.
+        assert!(resolve_order(&pages, Some(vec![])).is_err());
     }
 
     #[test]

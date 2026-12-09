@@ -13,7 +13,14 @@ aliases:
   speed: ${Vehicle.Speed:.1f}
   voltage: ${Vehicle.LowVoltageBattery.CurrentVoltage:.1f}
 
-# One template per page; pages rotate alphabetically.  Variables use
+# Optional rotation order: the pages to rotate through, in order (only
+# the listed pages rotate, so a subset is fine).  Every name must be a
+# page defined below.  Without it, pages rotate alphabetically; the
+# serve command can override this with --pages <list>.
+# order: [battery, overview]
+
+# One template per page; without an 'order' above they rotate
+# alphabetically.  Variables use
 # the ${...} syntax (see docs/user-guide.md): formatting with :.2f,
 # defaults with %--, [unit] accessors and !ERR for paths missing from
 # the VSS catalog.

@@ -15,6 +15,7 @@ parameter:            # optional: static name -> value pairs
   car: RC-Car 1
 aliases:              # optional: name -> template body shortcuts
   speed: ${Vehicle.Speed:.1f}
+order: [overview]     # optional: rotation order (selects + orders)
 pages:                # required, at least one entry
   overview: |
     ${car}
@@ -24,8 +25,12 @@ pages:                # required, at least one entry
 - `parameter` — static strings, usable as `${name}`.
 - `aliases` — shortcuts whose body is itself a template (see below).
 - `pages` — page name -> multi-line template; YAML block scalars
-  (`|`) keep the line breaks.  Pages rotate alphabetically during
-  `serve`; `--page <name>` pins one.
+  (`|`) keep the line breaks.  `--page <name>` pins one page.
+- `order` — optional list of page names defining the rotation order;
+  it also *selects* the pages (only the listed ones rotate, so a subset
+  is fine).  Every name must be a defined page, and the list must not be
+  empty.  Without `order` the pages rotate alphabetically.  The `serve`
+  command overrides this with `--pages <list>`.
 - Unknown keys are a hard error, and a `pages` map without entries is
   rejected (`pages.yaml: no pages defined`).
 - When `pages.yaml` exists, the built-in pages are not offered; the

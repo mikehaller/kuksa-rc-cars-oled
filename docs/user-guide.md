@@ -114,6 +114,7 @@ line starts at pixel (0, 0).
 | `--outfile <file>` | — | Output file: dump image, or GIF target. |
 | `--interval <secs>` | `1.0` | `serve` only: refresh interval. |
 | `--page-secs <secs>` | `5.0` | `serve` only: rotation period; `0` = off. |
+| `--pages <list>` | — | `serve` only: comma-separated page rotation order. |
 | `--version` | — | Print version and exit. |
 | `-h`, `--help` | — | Show help. |
 
@@ -170,6 +171,16 @@ pages:
   battery: |
     BAT ${Vehicle.LowVoltageBattery.CurrentVoltage:.1f%--} V
 ```
+
+By default the pages rotate alphabetically.  An optional `order:` list
+picks which pages rotate and in what sequence (a subset is fine — only
+the listed pages rotate):
+
+```yaml
+order: [battery, greeting]
+```
+
+The `serve` command overrides this with `--pages battery,greeting`.
 
 Variable syntax:
 
