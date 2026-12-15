@@ -353,11 +353,14 @@ pub fn render(frame: &Frame, display: &Display, font: &Font) -> Framebuffer {
                 .unwrap_or(0),
         };
         if right > display.width as i32 {
+            // Include the offending line's text so the log shows which
+            // message is being clipped (the text is cut at the edge).
             log_warn!(
-                "line {} reaches {} px, the panel is {} px wide: clipping",
+                "line {} reaches {} px, the panel is {} px wide: clipping '{}'",
                 i + 1,
                 right,
-                display.width
+                display.width,
+                line.text()
             );
         }
     }

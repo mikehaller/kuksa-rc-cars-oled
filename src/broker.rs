@@ -28,6 +28,8 @@ use tonic::Request;
 // generates them from the upstream protos — no vendored copies here.
 use kuksa_rust_sdk::v2_proto as proto;
 use proto::val_client::ValClient;
+
+use crate::{log_info, log_warn};
 use proto::{
     value, DataType, Datapoint, EntryType, GetServerInfoRequest, ListMetadataRequest,
     SubscribeRequest,
@@ -280,7 +282,9 @@ async fn client_loop(state: BrokerState, endpoint: String, token: Option<String>
     loop {
         if let Err(e) = run_once(&state, &endpoint, token.as_deref()).await {
             state.add_retry();
-            eprintln!("kuksa-broker: {} — reconnecting in {}s", e, RETRY.as_secs());
+            // Connection lost / failed: log the reason and the retry at
+            // info level so the lifecycle is visible in the log.
+            log_info!("databroker: {} — reconnecting in {}s", e, RETRY.as_secs());
         }
         tokio::time::sleep(RETRY).await;
     }
@@ -313,6 +317,15 @@ async fn run_once(state: &BrokerState, endpoint: &str, token: Option<&str>) -> R
     if paths.is_empty() {
         return Err("no signals in metadata catalog".into());
     }
+
+    // Connection established: log the endpoint (protocol, host, port)
+    // plus what the Databroker reports about itself via GetServerInfo.
+    log_info!(
+        "databroker: connected to {} — server: {} {} (kuksa VAL v2)",
+        endpoint,
+        name,
+        version
+    );
 
     // Subscribe only to what the display needs: with `${rate}` in use,
     // every catalog signal (the update counter needs the full load);
@@ -391,7 +404,7 @@ async fn run_once(state: &BrokerState, endpoint: &str, token: Option<&str>) -> R
                         state.set_catalog(&paths);
                         state.set_units(&units);
                     }
-                    Err(e) => eprintln!("kuksa-broker: metadata refresh failed: {}", e),
+                    Err(e) => log_warn!("databroker: metadata refresh failed: {}", e),
                 }
             }
         }

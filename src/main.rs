@@ -788,6 +788,39 @@ fn load_font(cli: &Cli) -> Font {
     }
 }
 
+/// Human-readable description of the active font (built-in name or
+/// file path); shared by `check` and the startup log.
+fn font_description(cli: &Cli) -> String {
+    match (&cli.font_name, &cli.font_file) {
+        (Some(name), _) => format!("built-in '{}'", name),
+        (None, Some(path)) => path.clone(),
+        (None, None) => format!("built-in '{}' (default)", fonts::DEFAULT_FONT_NAME),
+    }
+}
+
+/// Log the configured OLED panel and the active font at info level so a
+/// headless run shows what is actually being driven: bus/address and
+/// pixel dimensions for the panel, then font name/height and how many
+/// text lines and pixels of width fit without clipping.
+fn log_panel_info(cli: &Cli, d: &Display, font: &Font) {
+    log_info!(
+        "oled: SSD1306 at 0x{:02x} on /dev/i2c-{}, {}x{} px",
+        cli.oled_addr,
+        cli.bus,
+        d.width,
+        d.height
+    );
+    let rows = render::text_rows(d, font);
+    let text_width_px = d.width.saturating_sub(d.margin_left);
+    log_info!(
+        "font: {} ({} px high), {} text lines, {} px text width",
+        font_description(cli),
+        font.text_height(),
+        rows,
+        text_width_px
+    );
+}
+
 /// Debug panel that prints frames as ASCII art instead of driving a
 /// display — for workstations without I2C/OLED hardware.
 struct ConsolePanel;
@@ -898,6 +931,7 @@ fn cmd_serve(cli: &Cli) {
     syslog::spawn(syslog_state.clone(), cli.syslog.clone());
     let font = load_font(cli);
     let d = display(cli);
+    log_panel_info(cli, &d, &font);
     let ctx = RenderCtx {
         display: &d,
         font: &font,
@@ -940,12 +974,11 @@ fn cmd_check(cli: &Cli) -> i32 {
     println!("  i2c bus:     {}", cli.bus);
     println!("  oled addr:   0x{:02x}", cli.oled_addr);
     println!("  panel:       {}x{}", cli.oled_width, cli.oled_height);
-    let font_desc = match (&cli.font_name, &cli.font_file) {
-        (Some(name), _) => format!("built-in '{name}'"),
-        (None, Some(path)) => path.clone(),
-        (None, None) => format!("built-in '{}' (default)", fonts::DEFAULT_FONT_NAME),
-    };
-    println!("  font:        {} ({:.1}px)", font_desc, cli.font_size);
+    println!(
+        "  font:        {} ({:.1}px)",
+        font_description(cli),
+        cli.font_size
+    );
     println!("  interval:    {:.1}s", cli.interval);
     println!("  page secs:   {:.1}", cli.page_secs);
     println!(
