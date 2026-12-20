@@ -1,5 +1,7 @@
 # kuksa-oled-display
 
+![kuksa-oled-display on an RC car](assets/teaser.jpg)
+
 A small Rust client that shows live vehicle data from the
 [Eclipse Kuksa](https://github.com/eclipse-kuksa) Databroker on a 128×32
 SSD1306 OLED display (I²C).
